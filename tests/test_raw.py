@@ -154,3 +154,13 @@ def test_payload_the_database_rejects_is_quarantined_and_the_session_recovers(co
     assert bad.with_name(bad.name + ".bad").exists()
     good = raw.land(tmp_path, "usgs", "good", json.dumps(usgs_doc()).encode())
     assert load(conn, good, quarantine=True) is True  # the failed transaction was rolled back
+
+
+@pytest.mark.parametrize("folder, stem", [("2026-02-30", "100000"), ("2026-12-16", "256199")])
+def test_bmkg_snapshot_time_must_be_a_real_date_and_time(conn, tmp_path, folder, stem):
+    day = tmp_path / "bmkg" / folder
+    day.mkdir(parents=True)
+    path = day / f"{stem}_autogempa_b851d0559c23.json"
+    path.write_text(json.dumps(bmkg_doc("autogempa")))
+    with pytest.raises(ValueError, match="real snapshot"):
+        raw.load_file(conn, path)

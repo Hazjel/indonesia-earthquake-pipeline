@@ -49,10 +49,6 @@ def load(conn, tmp_path, document):
     return raw.load_file(conn, raw.land(tmp_path, "geoboundaries", "idn-adm1", json.dumps(document).encode()))
 
 
-def stored_codes(conn):
-    return conn.execute("select array_agg(iso_code order by iso_code) from raw.provinces").fetchone()[0]
-
-
 def test_load_provinces_into_postgis_twice(conn, tmp_path, two_province_contract):
     path = raw.land(tmp_path, "geoboundaries", "idn-adm1", (FIXTURES / "geoboundaries_idn_adm1_sample.json").read_bytes())
     assert raw.load_file(conn, path) == (2, 2)

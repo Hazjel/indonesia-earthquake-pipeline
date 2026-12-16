@@ -427,9 +427,9 @@ Catatan jujur:
 - Peta terbuka yang tersedia masih **34 provinsi (batas 2017)**. Sejak 2022 Indonesia punya 38 provinsi karena Papua dimekarkan. Gempa di Papua Selatan, Papua Tengah, Papua Pegunungan, dan Papua Barat Daya masih tercatat sebagai "Papua" atau "Papua Barat".
 - Aturan "lebih dekat ke negara lain" hanya perkiraan batas laut, bukan garis batas resmi. Contohnya, gempa jauh di selatan Jawa yang lebih dekat ke Pulau Christmas tercatat sebagai `foreign` (wilayah Australia).
 - Dua peta yang berbeda tidak selalu sepakat di perbatasan. Ada 138 gempa di dalam poligon "Indonesia" milik Natural Earth yang tidak masuk poligon provinsi mana pun dari geoBoundaries (137 tercatat `sea`, 1 tercatat `foreign`). Aturannya: **peta provinsi yang dipakai**, dan poligon Indonesia dari Natural Earth tidak dipakai sama sekali.
-- **Peta baru boleh menambah wilayah, tapi tidak boleh diam-diam menghapusnya.** Kalau file peta baru tidak memuat wilayah yang sudah tersimpan, misalnya karena unduhan terpotong atau kode provinsi berganti, file itu **ditolak** dan peta lama tetap utuh. Kalau sumbernya memang menghapus suatu wilayah, penghapusannya dilakukan dengan sengaja (manual) sebelum memuat. Untuk pemuatan pertama ada **kontrak kelengkapan** (`src/quake/boundaries.py`):
+- **Peta baru boleh menambah wilayah, tapi tidak boleh diam-diam menghapusnya.** Kalau file peta baru tidak memuat wilayah yang sudah tersimpan, misalnya karena unduhan terpotong atau kode provinsi berganti, file itu **ditolak** dan peta lama tetap utuh. Kalau sumbernya memang menghapus suatu wilayah, penghapusannya dilakukan dengan sengaja (manual) sebelum memuat. Pada pemuatan pertama belum ada wilayah tersimpan untuk dibandingkan, jadi hanya ada **kontrak kelengkapan minimum** (`src/quake/boundaries.py`):
   - peta provinsi harus berisi tepat 34 provinsi;
-  - peta negara harus memuat tetangga yang dipakai aturan lokasi.
+  - peta negara harus memuat tetangga yang saat ini benar-benar dipakai aturan lokasi. Daftar ini minimum: negara lain di jangkauan model, misalnya Thailand, tidak diwajibkan pada pemuatan pertama, tapi setelah tersimpan ikut dilindungi.
 
   Snapshot dengan kode ganda, atau poligon yang menjadi kosong setelah diperbaiki PostGIS, juga ditolak di dalam transaksi. Kalau suatu saat ada peta 38 provinsi, kontraknya diubah dengan sengaja.
 

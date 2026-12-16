@@ -203,6 +203,12 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
         name = re.fullmatch(r"\d{6}_([a-z]+)_[0-9a-f]{12}", path.stem)  # <HHMMSS>_<feed>_<hash>
         if not name or name[1] not in bmkg.FEEDS:
             raise ValueError(f"not a <HHMMSS>_<known feed>_<12-hex hash>.json file name: {path.name}")
+        # The folder date and the HHMMSS prefix become the snapshot time in dbt (stg_bmkg__events), so they
+        # must be a real date and time, not just digits in the right places (e.g. 2026-02-30 or 256199).
+        try:
+            datetime.strptime(f"{path.parent.name} {path.stem[:6]}", "%Y-%m-%d %H%M%S")
+        except ValueError as exc:
+            raise ValueError(f"not a real snapshot date/time: {path.parent.name}/{path.name}") from exc
         feed = name[1]
         events = bmkg.parse_feed(doc)
         times = [e.time_utc for e, _ in events]
