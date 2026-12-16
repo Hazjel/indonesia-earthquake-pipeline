@@ -536,6 +536,7 @@ Airflow bukan satu program, tapi beberapa layanan yang bekerja sama:
 
 Ada dua keputusan di sini:
 - **LocalExecutor**: task dijalankan langsung oleh scheduler. Untuk satu laptop ini cukup, dan tidak perlu Redis atau worker terpisah seperti di file resmi Airflow (CeleryExecutor). Di perusahaan dengan banyak pipeline, task biasanya dibagi ke banyak worker.
+- **`parallelism` = 4** (bawaan 32). LocalExecutor langsung menyiapkan sebanyak itu proses worker, masing-masing sebuah proses Python. Karena setiap langkah `quake` memegang kunci warehouse, hanya satu yang benar-benar bekerja pada satu waktu, jadi 4 sudah cukup. Hasil ukur: RAM scheduler turun dari 634 MB menjadi 348 MB.
 - **Database metadata Airflow terpisah dari warehouse.** Data bisnis dan catatan internal Airflow tidak dicampur, sesuai praktik di perusahaan.
 
 ### Konsep 2: DAG, task, dan operator

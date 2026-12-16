@@ -15,6 +15,9 @@ x-airflow-common: &airflow-common
   image: quake-airflow:3.4.1
   environment: &airflow-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    # LocalExecutor starts this many worker processes up front (default 32). Every quake step takes the
+    # warehouse lock, so only one really works at a time; 4 leaves room for tasks waiting on the lock.
+    AIRFLOW__CORE__PARALLELISM: "4"
     AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@airflow-db/airflow
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
