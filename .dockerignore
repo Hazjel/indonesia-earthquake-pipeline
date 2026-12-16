@@ -1,0 +1,4 @@
+# The Airflow image only needs pyproject.toml and uv.lock; keep the build context small.
+*
+!pyproject.toml
+!uv.lock

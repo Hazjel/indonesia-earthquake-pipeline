@@ -1,3 +1,16 @@
+{{
+    config(
+        materialized='incremental',
+        unique_key='earthquake_id',
+        post_hook="delete from {{ this }} as l where not exists (select 1 from {{ ref('int_earthquakes__unified') }} as u where u.earthquake_id = l.earthquake_id)"
+    )
+}}
+-- Incremental: locating a quake is the slow part of the whole build (polygon distances), so a normal run
+-- only locates quakes that are new or whose coordinates changed; the rest keep their stored result.
+-- The post-hook drops rows for quakes that no longer exist (e.g. a BMKG-only quake that got matched to
+-- USGS and so changed id). Run with --full-refresh after new maps (`quake boundaries`) or a changed
+-- var('offshore_max_km'): the setup and the weekly DAG do exactly that.
+--
 -- Where each earthquake is, relative to Indonesia (84% of them are at sea). Rules, in this order:
 --   land        inside an Indonesian province polygon                 -> that province
 --   foreign     inside another country's land polygon
@@ -14,8 +27,14 @@
 -- closest in km wins. Distances are computed only for quakes at sea, and only against countries near
 -- Indonesia.
 with quakes as (
-    select *, st_setsrid(st_makepoint(lon, lat), 4326) as point
-    from {{ ref('int_earthquakes__unified') }}
+    select u.earthquake_id, u.lat, u.lon, st_setsrid(st_makepoint(u.lon, u.lat), 4326) as point
+    from {{ ref('int_earthquakes__unified') }} as u
+    {% if is_incremental() %}
+    where not exists (
+        select 1 from {{ this }} as done
+        where done.earthquake_id = u.earthquake_id and done.lat = u.lat and done.lon = u.lon
+    )
+    {% endif %}
 ),
 
 on_land as (
@@ -83,7 +102,9 @@ classified as (
 )
 
 select
-    q.*,
+    q.earthquake_id,
+    q.lat,                                                  -- the coordinates this result belongs to
+    q.lon,
     c.location_type,
     case
         when c.location_type = 'land' then c.land_province

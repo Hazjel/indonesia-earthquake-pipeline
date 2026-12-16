@@ -1,8 +1,11 @@
 -- One row per earthquake (USGS and BMKG records of the same quake are merged into one row).
 -- Grain: earthquake. Keys: province_iso -> dim_province, event_date_wib -> dim_date,
 -- primary_source -> dim_source.
+-- The quake's attributes come from int_earthquakes__unified; its location from the incremental
+-- int_earthquakes__located, joined on id AND coordinates, so a location computed for old coordinates
+-- can never be shown with new ones (tests/assert_every_quake_located.sql checks none is missing).
 select
-    earthquake_id,
+    u.earthquake_id,
     usgs_event_id,
     bmkg_event_id,
     usgs_event_id is not null                                   as in_usgs,
@@ -12,9 +15,9 @@ select
     event_time_utc,
     (event_time_utc at time zone 'Asia/Jakarta')::date          as event_date_wib,
 
-    lat,
-    lon,
-    point                                                       as geom,
+    u.lat,
+    u.lon,
+    st_setsrid(st_makepoint(u.lon, u.lat), 4326)                as geom,
     depth_km,
     case
         when depth_km < 70  then 'dangkal'      -- shallow: usually the most damaging
@@ -56,4 +59,6 @@ select
     pager_alert,
     bmkg_region_description,
     usgs_place
-from {{ ref('int_earthquakes__located') }}
+from {{ ref('int_earthquakes__unified') }} as u
+join {{ ref('int_earthquakes__located') }} as l
+    on l.earthquake_id = u.earthquake_id and l.lat = u.lat and l.lon = u.lon

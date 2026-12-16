@@ -56,7 +56,7 @@ Cara membacanya, dari kiri ke kanan:
 |---|---|---|
 | M1 | Ingestion BMKG + USGS ke lapisan raw | ✅ selesai |
 | M2 | Warehouse (PostGIS) + model dbt + tes dbt | ✅ selesai |
-| M3 | Orkestrasi dengan Apache Airflow | belum |
+| M3 | Orkestrasi dengan Apache Airflow | ✅ selesai |
 | M4 | Dashboard + data quality | belum |
 | M5 | README portfolio + CI | belum |
 
@@ -453,7 +453,7 @@ Versi pertama model lokasi tidak selesai setelah 10 menit. Saya cari penyebabnya
 
 Setelah diperbaiki: 99 detik. Pelajarannya, query yang lambat hampir selalu karena **terlalu banyak pekerjaan yang tidak perlu**. Kurangi pekerjaannya dulu, baru cari cara lain.
 
-Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 260 detik (seluruh `dbt build` ±5,5 menit), karena setiap gempa laut kini diukur ke semua poligon di sekitarnya, bukan hanya 1. Ini **trade-off yang disengaja**: akurasi lebih penting daripada 2 menit. Ada juga percobaan yang gagal: `ST_DWithin` versi geography sempat tidak selesai dalam 10 menit. Penyebabnya, tabel peta hanya punya indeks **geometry** (derajat), sedangkan `geom::geography` butuh **indeks ekspresi geography** sendiri. Tanpa indeks itu, jarak penuh dihitung ke setiap poligon. Setelah indeksnya dibuat (`src/quake/raw.py`), cara ini cukup cepat sekaligus tepat. Pelajarannya, indeks hanya membantu kalau bentuk ekspresi di query **sama persis** dengan bentuk yang diindeks. Langkah berikutnya (M3) adalah membuat model ini **incremental**, sehingga setiap run hanya menghitung lokasi gempa yang baru atau berubah, bukan 24 ribu gempa dari awal.
+Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 260 detik (seluruh `dbt build` ±5,5 menit), karena setiap gempa laut kini diukur ke semua poligon di sekitarnya, bukan hanya 1. Ini **trade-off yang disengaja**: akurasi lebih penting daripada 2 menit. Ada juga percobaan yang gagal: `ST_DWithin` versi geography sempat tidak selesai dalam 10 menit. Penyebabnya, tabel peta hanya punya indeks **geometry** (derajat), sedangkan `geom::geography` butuh **indeks ekspresi geography** sendiri. Tanpa indeks itu, jarak penuh dihitung ke setiap poligon. Setelah indeksnya dibuat (`src/quake/raw.py`), cara ini cukup cepat sekaligus tepat. Pelajarannya, indeks hanya membantu kalau bentuk ekspresi di query **sama persis** dengan bentuk yang diindeks. Di M3 model ini dibuat **incremental**, sehingga run biasa hanya menghitung lokasi gempa yang baru atau berubah: 3 detik, bukan 5 menit (lihat M3, Konsep 7).
 
 ### Latihan M2
 
@@ -487,6 +487,138 @@ Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 
 
 **14. "Pernah menangani query yang lambat?"**
 "Pernah. Model spatial join saya tidak selesai dalam 10 menit. Saya lihat `pg_stat_activity` untuk tahu query mana yang macet. Ternyata jarak dihitung ke 241 negara, juga untuk gempa di darat, dan indeks spasialnya tidak terpakai karena CTE. Setelah pekerjaan yang tidak perlu dibuang, waktunya turun ke 99 detik. Lalu saya sengaja menukar sebagian kecepatan itu dengan akurasi (provinsi terdekat diukur dalam km), dan rencananya model ini dibuat incremental supaya tetap cepat."
+
+---
+
+## M3: Orkestrasi dengan Apache Airflow
+
+### Apa yang dibangun
+
+| File | Isi |
+|---|---|
+| `dags/quake_pipeline.py` | 4 DAG: setup sekali, BMKG tiap 10 menit, USGS tiap jam, USGS mingguan |
+| `airflow/Dockerfile` | Image Airflow 3.4.1 + virtualenv terpisah berisi kode pipeline dan dbt |
+| `docker-compose.yml` | Warehouse + Airflow (database metadata, scheduler, dag-processor, web UI) |
+| `transform/models/intermediate/int_earthquakes__located.sql` | Sekarang **incremental**: hanya gempa baru atau yang berubah yang dihitung lokasinya |
+
+### Cara menjalankan
+
+```bash
+docker compose up -d          # warehouse + Airflow; pipeline langsung berjalan sendiri
+```
+
+Buka **http://localhost:8080** (user `airflow`, password `airflow`, hanya untuk pengembangan lokal). Beberapa perintah berguna:
+
+```bash
+docker compose exec airflow-scheduler airflow dags list                        # daftar DAG
+docker compose exec airflow-scheduler airflow dags list-runs quake_usgs_hourly # riwayat run
+docker compose exec airflow-scheduler airflow dags trigger quake_usgs_hourly   # jalankan sekarang
+docker compose down           # matikan semua (data tetap tersimpan di volume Docker)
+```
+
+### Konsep 1: Komponen Airflow
+
+Airflow bukan satu program, tapi beberapa layanan yang bekerja sama:
+
+| Layanan | Tugasnya | Analogi dapur |
+|---|---|---|
+| **dag-processor** | Membaca file `dags/*.py` dan memahami isinya | Membaca buku resep |
+| **scheduler** | Memutuskan kapan setiap DAG jalan, lalu menjalankan tasknya | Manajer yang melihat jam dan menyuruh koki |
+| **api-server** | Web UI di `localhost:8080` | Papan pesanan |
+| **airflow-db** | Mencatat semua run, status task, dan pengguna | Buku catatan manajer |
+
+Ada dua keputusan di sini:
+- **LocalExecutor**: task dijalankan langsung oleh scheduler. Untuk satu laptop ini cukup, dan tidak perlu Redis atau worker terpisah seperti di file resmi Airflow (CeleryExecutor). Di perusahaan dengan banyak pipeline, task biasanya dibagi ke banyak worker.
+- **Database metadata Airflow terpisah dari warehouse.** Data bisnis dan catatan internal Airflow tidak dicampur, sesuai praktik di perusahaan.
+
+### Konsep 2: DAG, task, dan operator
+
+- **DAG** (*Directed Acyclic Graph*) adalah satu alur kerja: kumpulan task dan urutannya. *Acyclic* berarti tidak boleh berputar balik.
+- **Task** adalah satu langkah, misalnya "ambil data USGS".
+- **Operator** adalah jenis task. Di proyek ini cukup satu: **BashOperator**, yang menjalankan perintah terminal.
+
+Contoh DAG per jam (`dags/quake_pipeline.py`):
+
+```python
+ingest("ingest_usgs", "usgs", pool="usgs") >> dbt_build()
+```
+
+Tanda `>>` berarti "sesudahnya". `dbt build` hanya jalan kalau pengambilan data **sukses**.
+
+Airflow **tidak berisi logika data sama sekali**. Ia hanya memanggil perintah yang sudah ada: `python -m quake usgs` dan `dbt build`. Jadi pipeline tetap bisa dijalankan manual tanpa Airflow, dan setiap bagian bisa dites terpisah.
+
+### Konsep 3: Jadwal, `catchup`, dan `max_active_runs`
+
+| DAG | `schedule` | Arti |
+|---|---|---|
+| `quake_setup` | `@once` | sekali saja, saat Airflow pertama kali hidup |
+| `quake_bmkg_snapshot` | `*/10 * * * *` | setiap 10 menit |
+| `quake_usgs_hourly` | `5 * * * *` | setiap jam, menit ke-5 |
+| `quake_usgs_weekly_full` | `30 3 * * 0` | setiap Minggu pukul 03.30 UTC |
+
+Format `* * * * *` disebut **cron**: menit, jam, tanggal, bulan, hari dalam minggu. Semua jadwal memakai UTC.
+
+**`catchup=False`**: kalau Airflow mati 3 hari, Airflow **tidak** menjalankan ulang 72 slot per jam yang terlewat satu per satu. Pipeline kita sudah punya **checkpoint** (M1), jadi satu run setelah hidup lagi sudah mengambil semua yang terlewat.
+
+**`max_active_runs=1`**: run berikutnya tidak dimulai selama run sebelumnya belum selesai, supaya dua run tidak saling tumpang tindih.
+
+### Konsep 4: Kalau ada yang gagal
+
+- Perintah `quake` keluar dengan **kode error** kalau gagal (M1, Konsep 9). Airflow membaca kode itu: kode 0 berarti hijau (sukses), selain itu merah (gagal).
+- **`retries=2`, `retry_delay=5 menit`**: gangguan jaringan sesaat biasanya hilang sendiri, jadi task dicoba ulang dulu sebelum dinyatakan gagal.
+- **`execution_timeout`**: task yang macet dihentikan, tidak dibiarkan menggantung selamanya.
+- Semua log task bisa dibaca di web UI. Run yang gagal **terlihat merah**, tidak hilang diam-diam.
+
+### Konsep 5: Pool, untuk membatasi pekerjaan yang berjalan bersamaan
+
+Kadang dua DAG ingin memakai sumber daya yang sama pada waktu yang sama, misalnya setup dan run per jam sama-sama ingin menjalankan `dbt build`. Dua dbt yang menulis ke folder `transform/target` bersamaan bisa saling merusak. Karena itu ada **pool**:
+- pool `dbt` dengan 1 slot: hanya **satu** `dbt build` boleh jalan, yang lain mengantre;
+- pool `usgs` dengan 1 slot: hanya satu unduhan USGS sekaligus, supaya sopan pada API publik.
+
+Pool dibuat oleh layanan `airflow-init` di `docker-compose.yml`.
+
+### Konsep 6: Image dan virtualenv terpisah
+
+Airflow dan dbt sama-sama punya banyak paket Python, dan versinya bisa bentrok. Solusinya (`airflow/Dockerfile`): kode pipeline dan dbt dipasang di **virtualenv sendiri** (`/opt/quake-venv`), terpisah dari Airflow. Versinya diambil dari `uv.lock`, sama persis dengan yang dipakai di laptop.
+
+Kode proyek tidak disalin ke dalam image, tapi **di-mount** (`/opt/project`). Mengubah kode atau DAG tidak perlu build ulang image. Build ulang hanya perlu kalau dependency berubah.
+
+### Konsep 7: Model incremental di dbt
+
+Model lokasi adalah bagian build yang paling lambat (±5 menit), karena menghitung jarak ke poligon untuk 24 ribu gempa. Padahal setiap jam paling hanya ada beberapa gempa baru. Sekarang modelnya **incremental**:
+- run pertama, atau `--full-refresh`, menghitung semua gempa;
+- run berikutnya **hanya** menghitung gempa yang baru atau yang **koordinatnya berubah** (`is_incremental()`), lalu menyimpannya dengan kunci `earthquake_id`;
+- gempa yang sudah tidak ada (misalnya gempa BMKG yang ID-nya berubah karena kini cocok dengan USGS) dihapus oleh *post-hook*.
+
+Hasilnya, `dbt build` biasa turun dari **322 detik menjadi 71 detik**, dan model lokasinya dari **301 detik menjadi 3 detik**.
+
+Ada dua pengaman:
+1. Tabel fakta menggabungkan lokasi dengan kunci **ID dan koordinat**, sehingga lokasi lama tidak mungkin tertempel ke koordinat baru.
+2. Tes `assert_every_quake_located` memastikan **setiap** gempa punya lokasi untuk koordinatnya yang sekarang.
+
+Kapan harus `--full-refresh`? Saat peta diganti (`quake boundaries`) atau aturan lokasi diubah (`offshore_max_km`), karena hasil lama dihitung dengan peta atau aturan lama. DAG setup dan DAG mingguan selalu memakai `--full-refresh`, jadi paling lambat seminggu semuanya dihitung ulang dari nol.
+
+### Latihan M3
+
+1. **Jelajahi web UI.** Buka `http://localhost:8080`, pilih `quake_usgs_hourly`, lalu buka tampilan **Graph**. Lihat dua task dan panahnya. Klik satu run, lalu buka log task `ingest_usgs`. Berapa gempa baru yang masuk?
+2. **Jalankan manual.** Klik tombol ▶ (*Trigger*) pada `quake_bmkg_snapshot`. Perhatikan statusnya berubah dari *queued* → *running* → *success*.
+3. **Pause.** Matikan (*pause*) `quake_bmkg_snapshot` selama 30 menit, lalu hidupkan lagi. Apakah Airflow menjalankan 3 run yang terlewat? Kenapa tidak? (Petunjuk: `catchup`.)
+4. **Lihat pool.** Di menu *Admin → Pools*, lihat pool `dbt`. Kalau `quake_usgs_hourly` dan `quake_setup` sama-sama ingin menjalankan dbt, apa yang terjadi?
+5. **Pertanyaan pikir:** kenapa `dbt build` tidak dijalankan setiap 10 menit bersama BMKG?
+
+### Pertanyaan wawancara (M3)
+
+**15. "Apa peran Airflow di pipelinemu?"**
+"Airflow adalah orkestrator: ia menjadwalkan, mengurutkan, mencoba ulang, dan memantau langkah-langkah pipeline. Ada empat DAG: setup sekali, snapshot BMKG tiap 10 menit, USGS tiap jam yang diikuti `dbt build`, dan pemeriksaan revisi seluruh riwayat tiap minggu. Airflow sengaja tidak berisi logika data. Ia hanya memanggil CLI dan dbt, jadi setiap bagian tetap bisa dites dan dijalankan tanpa Airflow."
+
+**16. "Apa itu catchup, dan kenapa kamu mematikannya?"**
+"Dengan catchup, Airflow menjalankan ulang setiap slot jadwal yang terlewat. Pipeline saya incremental berbasis checkpoint, bukan berbasis tanggal jadwal, jadi satu run sudah mengambil semua yang terlewat. Menjalankan ulang 72 slot per jam hanya mengulang pekerjaan yang sama."
+
+**17. "Bagaimana pipelinemu menangani kegagalan?"**
+"Setiap perintah keluar dengan kode error kalau gagal. Airflow mencoba ulang dua kali dengan jeda 5 menit, memakai timeout supaya task tidak menggantung, dan menandai run merah kalau tetap gagal. Karena ingestion idempotent dan checkpoint hanya maju saat run sukses, mengulang run selalu aman."
+
+**18. "Apa itu model incremental, dan kapan perlu full refresh?"**
+"Model incremental hanya memproses baris yang baru atau berubah, bukan seluruh tabel. Model lokasi saya turun dari 5 menit ke 3 detik. Perubahannya dideteksi dari ID dan koordinat. Full refresh perlu kalau logika atau data referensinya berubah, misalnya peta baru, karena hasil lama dihitung dengan aturan lama. Jadi DAG mingguan saya selalu melakukan full refresh sebagai jaring pengaman."
 
 ---
 

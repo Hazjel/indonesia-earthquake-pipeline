@@ -1,3 +1,44 @@
+# `docker compose up -d` starts the warehouse and Airflow, which then runs the whole pipeline:
+# setup once (maps, USGS history, dbt), BMKG every 10 minutes, USGS every hour, a full USGS check weekly.
+# Airflow web UI: http://localhost:8080 (user airflow / password airflow, local development only).
+#
+# Based on the official Airflow docker-compose (apache/airflow 3.4.1), slimmed down: LocalExecutor
+# (tasks run inside the scheduler), so no Redis, Celery workers or Flower; no triggerer (no deferrable tasks).
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: airflow/Dockerfile
+  image: quake-airflow:3.4.1
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@airflow-db/airflow
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-local-development-only}
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/project/dags
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"   # the pipeline starts by itself
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # What the pipeline tasks need (read by `python -m quake` and by transform/profiles.yml)
+    PYTHONPATH: /opt/project/src
+    DATABASE_URL: postgresql://${POSTGRES_USER:-quake}:${POSTGRES_PASSWORD:-quake}@db:5432/${POSTGRES_DB:-quake}
+    QUAKE_DATA_DIR: /opt/project/data/raw
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+    POSTGRES_USER: ${POSTGRES_USER:-quake}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-quake}
+    POSTGRES_DB: ${POSTGRES_DB:-quake}
+  volumes:
+    - .:/opt/project                      # code, DAGs, dbt project and the landing zone (data/raw)
+    - airflow-logs:/opt/airflow/logs
+  user: "50000:0"
+  depends_on: &airflow-depends-on
+    airflow-db:
+      condition: service_healthy
+    db:
+      condition: service_healthy
+
 services:
   db:
     image: postgis/postgis:17-3.7
@@ -14,5 +55,91 @@ services:
       interval: 5s
       retries: 10
 
+  # Airflow's own bookkeeping (DAG runs, task states, users). Kept apart from the warehouse on purpose.
+  airflow-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 10
+
+  airflow-init:
+    <<: *airflow-common
+    user: "0:0"
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        /entrypoint airflow version
+        # Pools limit how many tasks may use a resource at once:
+        # one dbt build at a time (they share transform/target), one USGS download at a time (be polite).
+        /entrypoint airflow pools set dbt 1 "one dbt build at a time"
+        /entrypoint airflow pools set usgs 1 "one USGS download at a time"
+        chown -R 50000:0 /opt/airflow/logs
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: airflow
+      _AIRFLOW_WWW_USER_PASSWORD: airflow
+    depends_on:
+      <<: *airflow-depends-on
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:
+  airflow-db:
+  airflow-logs:
