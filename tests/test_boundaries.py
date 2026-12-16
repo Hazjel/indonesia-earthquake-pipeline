@@ -49,3 +49,18 @@ def test_load_provinces_into_postgis_twice(conn, tmp_path):
         " where st_intersects(geom, st_setsrid(st_makepoint(110.37, -7.80), 4326))"
     ).fetchall()
     assert inside == [("ID-YO", True)]
+
+
+def test_new_snapshot_replaces_the_old_one_completely(conn, tmp_path):
+    full = doc("geoboundaries_idn_adm1_sample.json")  # Bali + Yogyakarta
+    raw.load_file(conn, raw.land(tmp_path, "geoboundaries", "idn-adm1", json.dumps(full).encode()))
+    only_yogyakarta = {**full, "features": [f for f in full["features"] if f["properties"]["shapeISO"] == "ID-YO"]}
+    raw.load_file(conn, raw.land(tmp_path, "geoboundaries", "idn-adm1", json.dumps(only_yogyakarta).encode()))
+    assert conn.execute("select array_agg(iso_code) from raw.provinces").fetchone()[0] == ["ID-YO"]
+
+
+def test_snapshot_with_duplicate_codes_is_rejected(conn, tmp_path):
+    full = doc("geoboundaries_idn_adm1_sample.json")
+    twice = {**full, "features": full["features"] + full["features"][:1]}
+    with pytest.raises(ValueError, match="duplicate"):
+        raw.load_file(conn, raw.land(tmp_path, "geoboundaries", "idn-adm1", json.dumps(twice).encode()))

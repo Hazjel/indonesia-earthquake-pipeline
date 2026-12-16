@@ -23,7 +23,7 @@ pairs as (
 
     select null, bmkg.bmkg_event_id            -- BMKG quakes USGS does not have (mostly small, felt ones)
     from bmkg
-    where bmkg.bmkg_event_id not in (select bmkg_event_id from matches)
+    where not exists (select 1 from matches where matches.bmkg_event_id = bmkg.bmkg_event_id)
 )
 
 select

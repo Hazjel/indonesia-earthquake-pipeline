@@ -45,7 +45,10 @@ select
     country_code,
     round(distance_to_land_km::numeric, 1)                      as distance_to_land_km,
 
-    felt_description is not null or coalesce(felt_reports, 0) > 0 as is_felt,
+    -- true = someone reported feeling it (BMKG felt description or USGS "Did You Feel It?" responses).
+    -- false only means no report reached these sources, NOT that the quake was not felt.
+    nullif(trim(felt_description), '') is not null
+        or coalesce(felt_reports, 0) > 0                        as has_felt_report,
     felt_description,
     felt_reports,
     tsunami_potential,

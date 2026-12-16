@@ -53,6 +53,10 @@ models:
           - accepted_values:
               arguments:
                 values: [mikro, minor, ringan, sedang, kuat, besar, sangat besar]
+      - name: has_felt_report
+        description: >
+          True when someone reported feeling the quake (BMKG felt description or USGS "Did You Feel It?").
+          False only means no report reached these sources, not that the quake was not felt.
       - name: is_large_ocean_event
         description: USGS 'tsunami' flag (large quake in an oceanic region), not a record of an actual tsunami.
 

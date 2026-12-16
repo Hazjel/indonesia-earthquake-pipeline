@@ -3,6 +3,8 @@
 -- On 2026-12-16 the 17 real matches were all within 6 s and 39 km, and the unmatched BMKG quakes
 -- had no USGS event at all within 10 minutes, so the limits sit far from both groups.
 -- One-to-one: a pair is kept when each side is the other's closest candidate (time first, then distance).
+-- If two quakes compete for one partner, the loser stays unmatched; tests/warn_unmatched_bmkg_quake_with_a_candidate.sql
+-- reports that case (not seen so far) instead of a more complex assignment algorithm.
 with candidates as (
     select
         b.bmkg_event_id,

@@ -1,7 +1,9 @@
 """Database tests run against a separate database, never the one the pipeline writes to.
 
 TEST_DATABASE_URL (default: database `quake_test` on the docker compose server) is created if missing.
-Tests that need it are skipped when Postgres is not running.
+Its database name must end in `_test`, and every wipe first checks, on the open connection, that it
+really is connected to that database. Comparing URLs alone is not enough: `localhost` and `127.0.0.1`
+reach the same server. Tests that need Postgres are skipped when it is not running.
 """
 
 import os
@@ -9,31 +11,35 @@ import os
 import psycopg
 import pytest
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from quake import raw
 
 APP_DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://quake:quake@localhost:5433/quake")
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "postgresql://quake:quake@localhost:5433/quake_test")
+TEST_DB_NAME = conninfo_to_dict(TEST_DATABASE_URL).get("dbname", "")
 
 
 @pytest.fixture(scope="session")
 def test_db_url():
-    if TEST_DATABASE_URL == APP_DATABASE_URL:
-        pytest.exit("TEST_DATABASE_URL must not point at the pipeline's database", returncode=2)
+    if not TEST_DB_NAME.endswith("_test") or TEST_DB_NAME == conninfo_to_dict(APP_DATABASE_URL).get("dbname"):
+        pytest.exit("TEST_DATABASE_URL must name a separate database ending in _test", returncode=2)
     try:
-        admin = psycopg.connect(APP_DATABASE_URL.rsplit("/", 1)[0] + "/postgres", autocommit=True, connect_timeout=3)
+        admin = psycopg.connect(make_conninfo(TEST_DATABASE_URL, dbname="postgres"), autocommit=True, connect_timeout=3)
     except psycopg.OperationalError:
         pytest.skip("Postgres not reachable; run `docker compose up -d db`")
-    name = TEST_DATABASE_URL.rsplit("/", 1)[1]
     with admin:
-        if not admin.execute("select 1 from pg_database where datname = %s", [name]).fetchone():
-            admin.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
+        if not admin.execute("select 1 from pg_database where datname = %s", [TEST_DB_NAME]).fetchone():
+            admin.execute(sql.SQL("create database {}").format(sql.Identifier(TEST_DB_NAME)))
     with psycopg.connect(TEST_DATABASE_URL) as conn:
         raw.ensure_schema(conn)  # committed once, so a rollback inside a test never drops the tables
     return TEST_DATABASE_URL
 
 
 def empty_tables(conn):
+    connected_to = conn.execute("select current_database()").fetchone()[0]
+    if connected_to != TEST_DB_NAME:
+        raise RuntimeError(f"refusing to wipe tables in {connected_to!r}: not the test database")
     conn.execute("truncate raw.usgs_events, raw.bmkg_events, raw.ingest_state, raw.provinces, raw.countries")
     conn.commit()
 

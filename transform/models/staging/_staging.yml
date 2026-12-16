@@ -12,6 +12,9 @@ models:
   - name: stg_bmkg__events
     description: One row per (BMKG feed, origin time), as collected from snapshots.
     columns:
+      - name: captured_at_utc
+        description: Snapshot time from the landed file name; orders versions of the same quake.
+        data_tests: [not_null]
       - name: feed
         data_tests:
           - accepted_values:

@@ -209,12 +209,19 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
             raise ValueError(f"two events with the same origin time in {path.name}")
         rows = [{**e.model_dump(), "feed": feed, "payload": Jsonb(item)} for e, item in events]
     elif source in ("geoboundaries", "naturalearth"):
-        sql, parse = (
-            (UPSERT_PROVINCE, boundaries.parse_provinces) if source == "geoboundaries"
-            else (UPSERT_COUNTRY, boundaries.parse_countries)
+        sql, parse, table, key = (
+            (UPSERT_PROVINCE, boundaries.parse_provinces, "raw.provinces", "iso_code") if source == "geoboundaries"
+            else (UPSERT_COUNTRY, boundaries.parse_countries, "raw.countries", "code")
         )
         # payload keeps the feature's properties; the geometry goes into the PostGIS column
         rows = [{**m.model_dump(), "geometry": json.dumps(m.geometry), "payload": Jsonb(p)} for m, p in parse(doc)]
+        codes = [row[key] for row in rows]
+        if len(codes) != len(set(codes)):
+            raise ValueError(f"duplicate {key} in {path.name}")
+        # A map is a complete snapshot: an area missing from the new file is removed too, in the same
+        # transaction as the upsert below, so the table is never a mix of two snapshots.
+        # (`table` and `key` are fixed names from the line above, never user input.)
+        conn.execute(f"delete from {table} where {key} <> all(%s)", [codes])
     else:
         raise ValueError(f"unknown source directory: {path}")
     for row in rows:

@@ -1,11 +1,17 @@
--- One row per calendar day in WIB (UTC+7), from var('start_date') to tomorrow.
--- Quakes are stored in UTC; their date in the fact table is the WIB date, as Indonesian reports use it.
-with days as (
-    select generate_series(
-        date '{{ var("start_date") }}',
-        (now() at time zone 'Asia/Jakarta')::date + 1,
-        interval '1 day'
-    )::date as date_day
+-- One row per calendar day in WIB (UTC+7). Quakes are stored in UTC; their date in the fact table is the
+-- WIB date, as Indonesian reports use it. The range covers var('start_date') to tomorrow, widened to any
+-- quake outside it (e.g. a backfill that starts before 2016), so every fact row has its date.
+with bounds as (
+    select
+        least(date '{{ var("start_date") }}', min((event_time_utc at time zone 'Asia/Jakarta')::date)) as first_day,
+        greatest((now() at time zone 'Asia/Jakarta')::date + 1,
+                 max((event_time_utc at time zone 'Asia/Jakarta')::date))                         as last_day
+    from {{ ref('int_earthquakes__unified') }}
+),
+
+days as (
+    select generate_series(first_day, last_day, interval '1 day')::date as date_day
+    from bounds
 )
 
 select

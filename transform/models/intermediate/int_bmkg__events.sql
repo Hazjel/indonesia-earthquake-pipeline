@@ -1,6 +1,9 @@
 -- One row per BMKG quake. The same quake can appear in several feeds (gempaterkini, gempadirasakan,
--- autogempa) with the same origin time: the most recently loaded row gives the numbers, and each feed
--- adds what only it has (felt description from the felt feeds, tsunami potential from gempaterkini).
+-- autogempa) with the same origin time: the most recently captured snapshot gives the numbers, and each
+-- feed adds what only it has (felt description from the felt feeds, tsunami potential from gempaterkini).
+-- Known limit: the origin time is the identity. If BMKG revised a quake's time by a few seconds while an
+-- old copy is still in another feed, it would appear twice; tests/warn_bmkg_quakes_close_together.sql
+-- reports such pairs instead of guessing which ones are the same quake.
 with snapshots as (
     select * from {{ ref('stg_bmkg__events') }}
 ),
@@ -8,7 +11,7 @@ with snapshots as (
 latest as (
     select distinct on (event_time_utc) *
     from snapshots
-    order by event_time_utc, last_loaded_at desc, feed
+    order by event_time_utc, captured_at_utc desc, feed
 ),
 
 per_quake as (

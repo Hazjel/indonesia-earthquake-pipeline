@@ -308,12 +308,12 @@ Pertanyaan lanjutan yang mungkin muncul:
 ```bash
 uv run quake boundaries                                # sekali saja: muat peta provinsi dan negara
 cd transform
-uv run dbt build --profiles-dir .                      # bangun semua model + jalankan semua tes (±3 menit)
+uv run dbt build --profiles-dir .                      # bangun semua model + jalankan semua tes (±5 menit)
 uv run dbt docs generate --profiles-dir .              # buat dokumentasi + diagram lineage
 uv run dbt docs serve --profiles-dir . --port 8081     # buka http://localhost:8081
 ```
 
-Hasil saat dibangun (17 Des 2026): `dbt build` **75 dari 75 lolos**, dan `fct_earthquakes` berisi **23.915 gempa**.
+Hasil saat dibangun (17 Des 2026): `dbt build` lolos semua, yaitu 12 model, 2 seed, dan **66 tes data** (64 tes penghalang + 2 tes peringatan), dan `fct_earthquakes` berisi **23.915 gempa**.
 
 ### Konsep 1: Tiga lapisan transformasi
 
@@ -354,7 +354,9 @@ Hal pertama yang harus diputuskan adalah **grain**: satu baris di tabel fakta me
 
 Dengan bentuk ini, pertanyaan "berapa gempa M5+ per provinsi per bulan?" cukup dijawab dengan `JOIN` + `GROUP BY` yang sederhana.
 
-Tanggal di `dim_date` memakai **WIB**, karena laporan di Indonesia memakai tanggal lokal. Waktu aslinya tetap disimpan dalam UTC (`event_time_utc`).
+Tanggal di `dim_date` memakai **WIB**, karena laporan di Indonesia memakai tanggal lokal. Waktu aslinya tetap disimpan dalam UTC (`event_time_utc`). Rentang tanggalnya mengikuti data: kalau suatu saat backfill dimulai sebelum 2016, `dim_date` ikut melebar, sehingga tidak ada gempa yang kehilangan tanggalnya.
+
+Hati-hati dengan arti kolom: `has_felt_report = false` **tidak** berarti gempa itu tidak dirasakan. Artinya hanya "tidak ada laporan yang sampai ke USGS atau BMKG". Nama kolomnya sengaja dibuat begitu supaya tidak disalahartikan.
 
 ### Konsep 4: Tes data di dbt
 
@@ -371,7 +373,9 @@ Ada dua jenis tes, dan semuanya berjalan otomatis setiap `dbt build`:
 - harus ada tepat **34 provinsi**. `JOIN` dengan nama provinsi akan **diam-diam membuang** provinsi yang kodenya tidak cocok, dan tes inilah yang menangkapnya;
 - tidak ada gempa USGS yang tersimpan dengan dua ID berbeda.
 
-Kalau satu tes gagal, model yang bergantung padanya **tidak dibangun**, sehingga data rusak tidak sampai ke dashboard.
+Kalau satu tes gagal, model **sesudahnya** tidak dibangun. Tapi hati-hati: model yang dites itu sendiri **sudah** dibangun ulang sebelum tesnya berjalan. Jadi kalau tes pada `fct_earthquakes` gagal, tabelnya sudah terlanjur berisi data baru. Cara mencegah dashboard membaca tabel yang gagal tes akan dibahas di M4.
+
+Ada juga **tes peringatan** (*warn*, file `transform/tests/warn_*.sql`). Tes ini tidak menghentikan build, tapi melaporkan kasus yang perlu dilihat manusia. Contohnya dua gempa BMKG yang sangat berdekatan waktu dan tempatnya: bisa jadi satu gempa yang waktunya direvisi, bisa juga dua gempa sungguhan. Daripada model menebak, kasusnya dilaporkan. Sejauh ini belum pernah muncul.
 
 ### Konsep 5: Mencocokkan USGS ↔ BMKG (*entity matching*)
 
@@ -384,7 +388,9 @@ Batasnya **ditentukan dari data, bukan ditebak**. Pada 16 Des 2026:
 | 17 gempa BMKG yang punya pasangan USGS | 0,4–5,8 detik | 4–39 km |
 | 11 gempa BMKG lainnya (M 2,6–3,8) | tidak ada gempa USGS dalam ±10 menit | – |
 
-Karena dua kelompok itu terpisah sangat jauh, batas **±60 detik dan ≤ 100 km** aman. Aturan tambahan: **satu-lawan-satu**. Setiap gempa hanya boleh punya satu pasangan, yaitu kandidat terdekat di kedua arah.
+Karena dua kelompok itu terpisah sangat jauh, batas **±60 detik dan ≤ 100 km** aman. Aturan tambahan: **satu-lawan-satu**. Setiap gempa hanya boleh punya satu pasangan, yaitu kandidat terdekat di kedua arah. Kalau dua gempa "berebut" satu pasangan (misalnya dua gempa beruntun dalam satu menit), yang kalah tidak dipasangkan. Kasus ini dilaporkan oleh tes peringatan, bukan diselesaikan dengan algoritma yang rumit.
+
+Di sisi BMKG, satu gempa dikenali dari **waktu kejadiannya**, dan versi terbaru dipilih menurut **waktu snapshot** (dari nama file di landing zone), bukan waktu dimuat. Dengan begitu, replay file lama tidak membuat versi lama menang.
 
 Temuan menarik:
 - magnitudo BMKG **rata-rata 0,19 lebih tinggi** daripada USGS untuk gempa yang sama (maksimum selisih 0,6);
@@ -397,15 +403,22 @@ Data gempa hanya punya koordinat. Nama provinsinya didapat dari **peta batas pro
 | Kondisi | `location_type` | Provinsi |
 |---|---|---|
 | Di dalam poligon provinsi | `land` | provinsi itu |
-| Di daratan negara lain, atau di laut tapi lebih dekat ke negara lain | `foreign` | – (diisi kode negara) |
-| Di laut, daratan terdekat adalah Indonesia, ≤ 370 km | `sea` | provinsi terdekat |
-| Lebih dari 370 km dari daratan mana pun | `open_ocean` | – |
+| Di daratan negara lain | `foreign` | – (diisi kode negara) |
+| Di laut, lebih dari 370 km dari daratan mana pun | `open_ocean` | – |
+| Di laut, lebih dekat ke daratan negara lain | `foreign` | – (diisi kode negara) |
+| Di laut, daratan terdekat adalah Indonesia | `sea` | provinsi terdekat |
 
-Angka 370 km = **200 mil laut**, yaitu lebar zona ekonomi eksklusif. Hasilnya: 78% `sea`, 16% `land`, 6% `foreign`, dan 0,1% `open_ocean`. Provinsi dengan gempa terbanyak adalah Maluku, Maluku Utara, dan Sulawesi Utara, yang berada di sekitar Laut Maluku, salah satu zona tektonik paling aktif di dunia.
+Aturannya diperiksa **dari atas ke bawah**, dan urutan ini penting. Versi pertama memeriksa "lebih dekat ke negara lain" sebelum batas 370 km, sehingga 3 gempa yang berjarak lebih dari 500 km dari daratan dicap `foreign`. Review menemukannya.
+
+Angka 370 km = **200 mil laut**, yaitu lebar zona ekonomi eksklusif. Hasilnya: 78% `sea`, 16% `land`, 6% `foreign`, dan 0,1% `open_ocean`.
+
+**"Terdekat" harus diukur dalam km.** Indeks spasial mengurutkan poligon menurut derajat lintang/bujur. Cara ini cepat, tapi kadang menempatkan poligon yang sedikit lebih jauh di urutan pertama. Contoh nyata: gempa `us70005x4r` sempat diberi NTB (73,4 km), padahal NTT lebih dekat (73,1 km). Sekarang 3 kandidat terdekat menurut derajat diukur ulang dalam km, dan yang paling dekat dalam km yang dipilih. Provinsi dengan gempa terbanyak adalah Maluku, Maluku Utara, dan Sulawesi Utara, yang berada di sekitar Laut Maluku, salah satu zona tektonik paling aktif di dunia.
 
 Catatan jujur:
 - Peta terbuka yang tersedia masih **34 provinsi (batas 2017)**. Sejak 2022 Indonesia punya 38 provinsi karena Papua dimekarkan. Gempa di Papua Selatan, Papua Tengah, Papua Pegunungan, dan Papua Barat Daya masih tercatat sebagai "Papua" atau "Papua Barat".
 - Aturan "lebih dekat ke negara lain" hanya perkiraan batas laut, bukan garis batas resmi. Contohnya, gempa jauh di selatan Jawa yang lebih dekat ke Pulau Christmas tercatat sebagai `foreign` (wilayah Australia).
+- Dua peta yang berbeda tidak selalu sepakat di perbatasan. Ada 138 gempa di dalam poligon "Indonesia" milik Natural Earth yang tidak masuk poligon provinsi mana pun dari geoBoundaries (137 tercatat `sea`, 1 tercatat `foreign`). Aturannya: **peta provinsi yang dipakai**, dan poligon Indonesia dari Natural Earth tidak dipakai sama sekali.
+- Peta adalah **snapshot utuh**. Kalau file peta baru tidak memuat suatu provinsi, provinsi itu ikut dihapus dalam transaksi yang sama, bukan tertinggal dari peta lama. Snapshot dengan kode ganda ditolak, dan ada tes yang memastikan setiap geometri tidak kosong dan punya luas.
 
 ### Konsep 7: SCD (*Slowly Changing Dimension*)
 
@@ -426,6 +439,8 @@ Versi pertama model lokasi tidak selesai setelah 10 menit. Saya cari penyebabnya
 3. Tabel poligon dibungkus CTE yang dipakai dua kali. PostgreSQL lalu menyimpannya sebagai tabel sementara, sehingga **indeks spasial tidak terpakai**.
 
 Setelah diperbaiki: 99 detik. Pelajarannya, query yang lambat hampir selalu karena **terlalu banyak pekerjaan yang tidak perlu**. Kurangi pekerjaannya dulu, baru cari cara lain.
+
+Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 226 detik, karena setiap gempa laut kini diukur ke 3 kandidat, bukan 1. Ini **trade-off yang disengaja**: akurasi lebih penting daripada 2 menit. Langkah berikutnya (M3) adalah membuat model ini **incremental**, sehingga setiap run hanya menghitung lokasi gempa yang baru atau berubah, bukan 24 ribu gempa dari awal.
 
 ### Latihan M2
 
@@ -449,7 +464,7 @@ Setelah diperbaiki: 99 detik. Pelajarannya, query yang lambat hampir selalu kare
 "Saya memakai skema bintang. Tabel fakta `fct_earthquakes` punya grain satu gempa: catatan USGS dan BMKG untuk gempa yang sama digabung. Dimensinya provinsi, tanggal (dalam WIB), dan sumber data. Transformasinya bertingkat di dbt: staging untuk merapikan, intermediate untuk menggabung dan mencocokkan, marts untuk tabel akhir."
 
 **11. "Bagaimana kamu menjamin mutu data?"**
-"Ada 75 pemeriksaan di setiap `dbt build`. Tes bawaan memeriksa keunikan, nilai kosong, relasi antar-tabel, dan nilai yang diizinkan. Tes khusus memeriksa aturan bisnis, misalnya setiap gempa BMKG muncul tepat sekali setelah digabung, dan jumlah provinsi tepat 34 supaya `JOIN` tidak diam-diam membuang data. Kalau satu tes gagal, model sesudahnya tidak dibangun."
+"Ada 66 tes data di setiap `dbt build`. Tes bawaan memeriksa keunikan, nilai kosong, relasi antar-tabel, dan nilai yang diizinkan. Tes khusus memeriksa aturan bisnis, misalnya setiap gempa BMKG muncul tepat sekali setelah digabung, setiap baris fakta berasal dari satu sumber, dan jumlah provinsi tepat 34 supaya `JOIN` tidak diam-diam membuang data. Dua tes berstatus peringatan, untuk kasus yang butuh penilaian manusia. Kalau satu tes penghalang gagal, model sesudahnya tidak dibangun."
 
 **12. "Bagaimana mencocokkan data dari dua sumber tanpa ID bersama?"**
 "Dengan aturan jendela waktu dan jarak. Saya tentukan batasnya dari data: pasangan yang benar berselisih paling jauh 6 detik dan 39 km, sedangkan yang tidak punya pasangan tidak punya kandidat dalam 10 menit. Jadi batas 60 detik dan 100 km aman. Pencocokannya satu-lawan-satu, dan ada tes yang memastikan tidak ada pasangan ganda."
@@ -458,7 +473,7 @@ Setelah diperbaiki: 99 detik. Pelajarannya, query yang lambat hampir selalu kare
 "Slowly Changing Dimension, yaitu dimensi yang berubah pelan-pelan. Contoh di proyek saya: Papua dimekarkan tahun 2022. Dengan SCD tipe 1, data lama ditimpa dan riwayat hilang. Dengan SCD tipe 2, kedua versi disimpan dengan tanggal berlaku, jadi gempa 2018 tetap masuk provinsi lama. Proyek saya masih memakai batas 2017 karena belum ada peta 38 provinsi yang terbuka, dan itu saya tulis sebagai keterbatasan."
 
 **14. "Pernah menangani query yang lambat?"**
-"Pernah. Model spatial join saya tidak selesai dalam 10 menit. Saya lihat `pg_stat_activity` untuk tahu query mana yang macet. Ternyata jarak dihitung ke 241 negara, juga untuk gempa di darat, dan indeks spasialnya tidak terpakai karena CTE. Setelah pekerjaan yang tidak perlu dibuang, waktunya turun ke 99 detik."
+"Pernah. Model spatial join saya tidak selesai dalam 10 menit. Saya lihat `pg_stat_activity` untuk tahu query mana yang macet. Ternyata jarak dihitung ke 241 negara, juga untuk gempa di darat, dan indeks spasialnya tidak terpakai karena CTE. Setelah pekerjaan yang tidak perlu dibuang, waktunya turun ke 99 detik. Lalu saya sengaja menukar sebagian kecepatan itu dengan akurasi (provinsi terdekat diukur dalam km), dan rencananya model ini dibuat incremental supaya tetap cepat."
 
 ---
 
