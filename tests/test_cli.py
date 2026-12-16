@@ -115,6 +115,8 @@ def test_warehouse_lock_keeps_a_second_session_out(db, test_db_url):
 
 def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_url, monkeypatch):
     seen = {}
+    published = []
+    monkeypatch.setattr(cli, "publish_marts", lambda conn: published.append(True))
 
     def fake_dbt(command, cwd, env):
         seen.update(command=command, cwd=cwd, env=env, lock_free=lock_is_free(test_db_url))
@@ -127,6 +129,12 @@ def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_ur
     assert seen["lock_free"] is False  # no ingestion can change raw data while dbt reads it
     assert seen["env"]["POSTGRES_DB"] == "quake_test"  # dbt builds in the database that was locked
     assert seen["env"]["POSTGRES_PORT"] == str(psycopg.connect(test_db_url).info.port)
+    assert published == [True]  # all tests passed -> published
+
+    monkeypatch.setattr(cli.subprocess, "run", lambda command, cwd, env: subprocess.CompletedProcess(command, 2))
+    with pytest.raises(SystemExit, match="dbt build failed"):
+        cli.main(["transform"])
+    assert published == [True]  # a failed build is never published
 
 
 def test_transform_follows_the_lock_connection_even_when_the_url_names_no_port(db, test_db_url, monkeypatch):
@@ -140,14 +148,11 @@ def test_transform_follows_the_lock_connection_even_when_the_url_names_no_port(d
     monkeypatch.setenv("PGPORT", str(port))
     monkeypatch.setattr(cli, "DATABASE_URL", make_conninfo(**parts))
     seen = {}
+    monkeypatch.setattr(cli, "publish_marts", lambda conn: None)
     monkeypatch.setattr(cli.subprocess, "run",
                         lambda command, cwd, env: seen.update(env=env) or subprocess.CompletedProcess(command, 0))
     cli.main(["transform"])
     assert seen["env"]["POSTGRES_PORT"] == os.environ["PGPORT"]
-
-    monkeypatch.setattr(cli.subprocess, "run", lambda command, cwd, env: subprocess.CompletedProcess(command, 2))
-    with pytest.raises(SystemExit, match="dbt build failed"):
-        cli.main(["transform"])
 
 
 def test_bmkg_skips_when_the_warehouse_stays_busy(db, test_db_url, monkeypatch):
@@ -158,3 +163,22 @@ def test_bmkg_skips_when_the_warehouse_stays_busy(db, test_db_url, monkeypatch):
         with pytest.raises(SystemExit) as stopped:
             cli.main(["bmkg"])
     assert stopped.value.code == cli.NOT_READY  # skipped; the next snapshot comes 10 minutes later
+
+
+def test_publish_copies_the_marts_in_one_step(db, monkeypatch):
+    monkeypatch.setattr(cli, "MARTS_SCHEMA", "test_marts")
+    monkeypatch.setattr(cli, "PUBLISHED_TABLES", ("fct_earthquakes",))
+    db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
+    db.execute("create schema test_marts; create table test_marts.fct_earthquakes as select 1 as earthquake_id")
+    db.commit()
+    try:
+        cli.publish_marts(db)
+        assert db.execute("select count(*) from published.fct_earthquakes").fetchone()[0] == 1
+        db.execute("insert into test_marts.fct_earthquakes values (2)")
+        cli.publish_marts(db)  # a second publish replaces, not appends
+        assert db.execute("select count(*) from published.fct_earthquakes").fetchone()[0] == 2
+        assert raw.get_state(db, "marts_published") is not None
+    finally:
+        db.rollback()
+        db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
+        db.commit()

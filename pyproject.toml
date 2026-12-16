@@ -21,6 +21,14 @@ build-backend = "uv_build"
 testpaths = ["tests"]
 
 [dependency-groups]
+dashboard = [
+    "plotly>=7.2.0",
+    "streamlit>=1.68.0",
+]
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.uv]
+# `uv sync` installs everything for local work; the Docker images pick only what they need.
+default-groups = ["dev", "dashboard"]

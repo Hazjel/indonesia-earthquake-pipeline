@@ -6,7 +6,8 @@
     backfill  USGS history in yearly windows (default 2016-01-01 .. now)
     boundaries    province polygons and neighbouring countries (reference maps, run once)
     reload    replay every file in data/raw into the raw tables
-    transform     dbt build (add --full-refresh to recompute everything); the only way to run dbt
+    transform     dbt build (add --full-refresh to recompute everything); the only way to run dbt.
+                  When every test passes, the marts are published for the dashboard.
 
 Every command first takes the warehouse lock, so ingestion and dbt never overlap: dbt always reads one
 consistent version of the raw tables, whether a step was started by Airflow or by hand.
@@ -48,6 +49,8 @@ WAREHOUSE_LOCK = 20261216  # any fixed number; every `quake` command holds this 
 # 10 minutes away, so waiting out a 6-minute full rebuild is fine, but it must never use up its timeout.
 BMKG_LOCK_WAIT = timedelta(minutes=5)
 TRANSFORM_DIR = Path(__file__).resolve().parents[2] / "transform"
+MARTS_SCHEMA = "analytics_marts"  # where dbt builds the marts (profile schema "analytics" + folder "marts")
+PUBLISHED_TABLES = ("fct_earthquakes", "dim_province", "dim_date", "dim_source")
 
 log = logging.getLogger("quake")
 
@@ -130,6 +133,21 @@ def run_dbt(conn, full_refresh: bool) -> int:
     return subprocess.run(command, cwd=TRANSFORM_DIR, env=env).returncode
 
 
+def publish_marts(conn) -> None:
+    """Copy the marts that just passed every dbt test into schema `published`, in one transaction.
+
+    The dashboard reads only `published`. A build whose tests fail never reaches it, and readers see the
+    old set or the new set, never a mix: PostgreSQL DDL is transactional, and a reader waits for the commit.
+    """
+    conn.execute("create schema if not exists published")
+    for table in PUBLISHED_TABLES:  # fixed names, never user input
+        conn.execute(f"drop table if exists published.{table}")
+        conn.execute(f"create table published.{table} as select * from {MARTS_SCHEMA}.{table}")
+    raw.set_state(conn, "marts_published", datetime.now(UTC))
+    conn.commit()
+    log.info("published %s for the dashboard", ", ".join(PUBLISHED_TABLES))
+
+
 def run_usgs(conn, client, start: datetime, end: datetime, updated_after: datetime | None = None) -> None:
     def fetch(s, e):
         return usgs.fetch(client, s, e, updated_after)
@@ -180,7 +198,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.command == "transform":
             code = run_dbt(conn, args.full_refresh)
             if code:
-                raise SystemExit(f"dbt build failed (exit code {code}), see the log above")
+                raise SystemExit(f"dbt build failed (exit code {code}), see the log above; "
+                                 "the dashboard keeps showing the last data that passed every test")
+            publish_marts(conn)
         elif args.command == "bmkg":
             for feed in bmkg.FEEDS:  # one broken feed must not stop the other two
                 try:

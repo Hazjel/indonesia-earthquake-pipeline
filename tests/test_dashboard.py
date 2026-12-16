@@ -1,0 +1,103 @@
+from datetime import UTC, date, datetime, timedelta
+
+import pandas as pd
+import pytest
+
+from quake import dashboard as d
+
+NOW = datetime(2026, 12, 17, 3, 0, tzinfo=UTC)
+
+
+def quakes():
+    rows = [
+        # id, UTC time, magnitude, location, province, region, country, in_usgs, in_bmkg, felt
+        ("a", "2018-08-05 11:46:38", 6.9, "land", "Nusa Tenggara Barat", "Bali dan Nusa Tenggara", None, True, False, True),
+        ("b", "2018-09-28 10:02:43", 7.5, "land", "Sulawesi Tengah", "Sulawesi", None, True, False, True),
+        ("c", "2026-12-16 00:47:27", 3.8, "sea", "Nusa Tenggara Timur", "Bali dan Nusa Tenggara", None, False, True, True),
+        ("d", "2026-12-15 13:11:00", 4.9, "foreign", None, None, "Filipina", True, False, False),
+        ("e", "2016-03-02 12:49:48", 7.5, "open_ocean", None, None, None, True, False, False),
+    ]
+    df = pd.DataFrame(rows, columns=["earthquake_id", "event_time_utc", "magnitude", "location_type", "province_name",
+                                     "region", "country_name_id", "in_usgs", "in_bmkg", "has_felt_report"])
+    df["event_time_utc"] = pd.to_datetime(df["event_time_utc"], utc=True)
+    df["event_date_wib"] = df["event_time_utc"].dt.tz_convert(d.WIB).dt.date
+    df["primary_source"] = df["in_bmkg"].map({True: "BMKG", False: "USGS"})
+    df["magnitude_type"] = df["in_bmkg"].map({True: None, False: "mww"})
+    return df
+
+
+def test_indonesian_number_formats():
+    assert d.fmt_int(23916) == "23.916"
+    assert d.fmt_int(7) == "7"
+    assert d.fmt_mag(5.4) == "5,4"
+    assert d.fmt_mag(7.0) == "7,0"
+
+
+def test_times_are_shown_in_wib():
+    assert d.wib_time(pd.Timestamp("2026-12-16 00:47:27", tz="UTC")) == "16 Des 2026, 07.47 WIB"
+    assert d.wib_time(pd.Timestamp("2026-12-31 18:30:00", tz="UTC")) == "1 Jan 2027, 01.30 WIB"  # next day in WIB
+
+
+def test_ago():
+    assert d.ago(NOW - timedelta(minutes=8), NOW) == "8 menit lalu"
+    assert d.ago(NOW - timedelta(hours=5), NOW) == "5 jam lalu"
+    assert d.ago(NOW - timedelta(days=3), NOW) == "3 hari lalu"
+    assert d.ago(None, NOW) == "belum pernah"
+
+
+def test_labels_never_say_sr_and_name_the_place_in_indonesian():
+    df = quakes().set_index("earthquake_id")
+    assert d.magnitude_label(df.loc["c"]) == "Magnitudo 3,8 (BMKG)"
+    assert d.magnitude_label(df.loc["d"]) == "Magnitudo 4,9 (USGS, mww)"
+    assert [d.location_label(df.loc[i]) for i in "acde"] == [
+        "Nusa Tenggara Barat", "Laut, dekat Nusa Tenggara Timur", "Filipina", "Laut lepas"]
+
+
+def test_filters():
+    df = quakes()
+    all_time = (date(2016, 1, 1), date(2026, 12, 31))
+    assert len(d.filter_quakes(df, *all_time, 0)) == 5
+    assert set(d.filter_quakes(df, *all_time, 7)["earthquake_id"]) == {"b", "e"}
+    assert set(d.filter_quakes(df, date(2018, 1, 1), date(2018, 12, 31), 0)["earthquake_id"]) == {"a", "b"}
+    assert set(d.filter_quakes(df, *all_time, 0, ["Sulawesi"])["earthquake_id"]) == {"b"}
+    assert set(d.filter_quakes(df, *all_time, 0, [d.OUTSIDE_PROVINCES])["earthquake_id"]) == {"d", "e"}
+    assert set(d.filter_quakes(df, *all_time, 0, source="BMKG")["earthquake_id"]) == {"c"}
+
+
+def test_date_filter_uses_the_wib_date():
+    df = quakes()  # quake c: 16 Dec 00:47 UTC = 16 Dec 07:47 WIB; a quake at 18:30 UTC would be the next WIB day
+    late = df.iloc[[2]].assign(event_time_utc=pd.Timestamp("2026-12-15 18:30", tz="UTC"))
+    late["event_date_wib"] = late["event_time_utc"].dt.tz_convert(d.WIB).dt.date
+    assert len(d.filter_quakes(late, date(2026, 12, 16), date(2026, 12, 16), 0)) == 1
+
+
+def test_biggest_quake_is_the_most_recent_of_the_ties():
+    k = d.kpis(quakes())
+    assert k["total"] == 5 and k["m5_plus"] == 3 and k["felt"] == 3
+    assert k["biggest"]["earthquake_id"] == "b"  # 7,5 in 2018 beats the 7,5 from 2016
+    assert k["biggest_ties"] == 2
+    assert d.kpis(quakes().iloc[0:0])["biggest"] is None
+
+
+def test_monthly_counts_show_empty_months_as_zero():
+    df = quakes()
+    monthly = d.monthly_counts(df[df["earthquake_id"].isin(["a", "b"])])  # Aug and Sep 2018
+    assert monthly["label"].tolist() == ["Agu 2018", "Sep 2018"]
+    monthly = d.monthly_counts(df[df["earthquake_id"].isin(["a", "d"])])  # Aug 2018 .. Dec 2026
+    assert monthly["count"].sum() == 2 and len(monthly) == 101 and (monthly["count"] == 0).sum() == 99
+
+
+@pytest.mark.parametrize(
+    ("part", "age", "expected"),
+    [("bmkg", timedelta(minutes=10), "ok"), ("bmkg", timedelta(minutes=45), "late"),
+     ("bmkg", timedelta(hours=3), "stopped"), ("usgs", timedelta(hours=1), "ok"),
+     ("usgs", timedelta(hours=4), "late"), ("published", timedelta(hours=7), "stopped")],
+)
+def test_freshness(part, age, expected):
+    assert d.freshness(part, NOW - age, NOW) == expected
+
+
+def test_one_stopped_part_makes_the_whole_status_red():
+    health = {"bmkg": NOW, "usgs": NOW, "published": None}
+    assert d.overall_freshness(health, NOW) == "stopped"
+    assert d.overall_freshness({"bmkg": NOW, "usgs": NOW, "published": NOW}, NOW) == "ok"

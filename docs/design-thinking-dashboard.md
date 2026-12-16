@@ -131,4 +131,21 @@ Kalau ada tugas yang gagal, kembali ke tahap 3 atau 4, perbaiki, lalu uji lagi. 
 
 ### Hasil uji
 
-*(Diisi setelah prototipe dibuat.)*
+#### Prototipe tahap 1: lapisan atas (17 Des 2026)
+
+![Lapisan atas dashboard](img/dashboard-ringkasan.png)
+
+| Tugas uji | Hasil pertama | Perbaikan | Hasil akhir |
+|---|---|---|---|
+| Peta terlihat tanpa scroll (1440×900) | ❌ Peta mulai di tengah layar, Sumatera bagian barat terpotong | Header lebih ringkas, zoom peta diubah | ✅ |
+| Keempat pertanyaan terjawab tanpa scroll | ❌ Grafik tren baru terlihat setelah scroll | Grafik mini (sparkline) per bulan di kartu "Jumlah gempa" | ✅ |
+| Teks terbaca | ❌ Tema gelap mengikuti browser, judul legenda tak terbaca; kartu "Gempa terbesar" terpotong | Tema dikunci ke terang (palet divalidasi di permukaan terang); kartu menjadi "Magnitudo terbesar: 7,8" | ✅ |
+| Gempa terbesar tidak ambigu | ❌ Ada 3 gempa M7,8; yang tampil dipilih acak | Pilih yang terbaru, dan sebutkan "3 gempa dengan magnitudo ini" | ✅ |
+| Angka = SQL | ✅ 23.916 gempa, 2.453 M5+, terbesar 7,8 (3 seri), gempa terbaru `us7000u6gp` 16 Des 09.36 WIB, semuanya sama dengan query langsung ke `published` | – | ✅ |
+| Format Indonesia + WIB, label "Magnitudo x,y" | ✅ "23.916", "Magnitudo 4,4 (USGS, mb)", "16 Des 2026, 09.36 WIB", "Laut, dekat Maluku", "Filipina" | – | ✅ |
+| Layar HP (390 px) | ⚠️ Tidak ada yang terpotong, tapi peta muncul sebelum daftar gempa terbaru, padahal persona Rina butuh daftar itu dulu | Kolom ditukar: gempa terbaru dulu, baru peta | ✅ ([screenshot](img/dashboard-hp.png)) |
+| Aksesibilitas warna | ✅ Palet kedalaman (3 tingkat biru) lolos validator: urutan terang→gelap, selisih terlihat, kontras ≥ 2:1 | – | ✅ |
+| Kecepatan | ✅ 4,3 detik sampai "Gempa terbaru" tampil (data sudah ter-cache) | Waktu buka pertama diukur lagi di Docker | ⏳ |
+| Logika dashboard | ✅ 15 tes pytest: format angka, WIB, filter (termasuk tanggal WIB), gempa terbesar seri, bulan kosong = 0, status kesegaran | – | ✅ |
+
+Pelajaran dari tahap ini: dua masalah terbesar (tema gelap dan urutan di HP) **tidak akan ketahuan dari kode saja**. Keduanya baru terlihat setelah dashboard benar-benar dibuka, di dua ukuran layar.

@@ -45,7 +45,8 @@ select
 
     location_type,
     province_iso,
-    country_code,
+    l.country_code,
+    c.country_name_id,                                          -- e.g. "Filipina", for quakes outside Indonesia
     round(distance_to_land_km::numeric, 1)                      as distance_to_land_km,
 
     -- true = someone reported feeling it (BMKG felt description or USGS "Did You Feel It?" responses).
@@ -62,3 +63,5 @@ select
 from {{ ref('int_earthquakes__unified') }} as u
 join {{ ref('int_earthquakes__located') }} as l
     on l.earthquake_id = u.earthquake_id and l.lat = u.lat and l.lon = u.lon
+left join {{ ref('stg_geo__countries') }} as c
+    on c.country_code = l.country_code

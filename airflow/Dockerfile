@@ -11,6 +11,6 @@ COPY pyproject.toml uv.lock /tmp/quake/
 # /usr/bin/python3.12 is the image's base interpreter; Airflow itself lives in a separate venv (~/.local).
 RUN cd /tmp/quake \
  && env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=/opt/quake-venv UV_PYTHON=/usr/bin/python3.12 \
-    uv sync --frozen --no-dev --no-install-project \
+    uv sync --frozen --no-default-groups --no-install-project \
  && rm -rf /tmp/quake /root/.cache
 USER airflow

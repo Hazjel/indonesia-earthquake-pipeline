@@ -1,0 +1,13 @@
+# The dashboard's colours were validated on a light surface, so the theme is fixed to light.
+[theme]
+base = "light"
+blueColor = "#257de0"   # same blue as the charts (validated palette); used by metric sparklines
+
+[client]
+toolbarMode = "minimal"   # no "Deploy" button
+
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true
