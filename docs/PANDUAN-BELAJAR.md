@@ -790,6 +790,77 @@ File di `transform/analyses/` adalah SQL biasa yang memakai `ref()`, tapi **tida
 
 ---
 
+## M5: README portofolio dan CI
+
+### Apa yang dibangun
+
+| File | Isi |
+|---|---|
+| `README.md` | Halaman depan proyek dalam bahasa Inggris, untuk perekrut: masalah, arsitektur (mermaid), cara menjalankan, model data, keputusan dan trade-off, keterbatasan, screenshot, atribusi |
+| `.github/workflows/ci.yml` | CI di GitHub Actions: lint, pytest, muat data sampel dua kali, `dbt build` |
+| `tests/fixtures/ci/` | Peta sampel untuk CI (34 provinsi dan 10 negara tetangga, disederhanakan) dan skrip yang menaruh semua sampel ke landing zone |
+| `pyproject.toml` | Aturan lint `ruff` |
+
+### Konsep 1: CI (*Continuous Integration*)
+
+CI adalah **pemeriksaan otomatis setiap kali kode dikirim** ke GitHub. Di proyek ini, setiap `git push` membuat GitHub menyalakan mesin Linux baru yang kosong, lalu menjalankan langkah-langkah di `.github/workflows/ci.yml` satu per satu:
+
+1. menyalakan PostgreSQL + PostGIS sebagai *service* (image yang sama dengan `docker-compose.yml`);
+2. memasang dependency persis dari `uv.lock`;
+3. **lint** dengan `ruff`;
+4. **pytest** (100 tes);
+5. memuat **data sampel**, lalu memuatnya **sekali lagi** dan memeriksa bahwa jumlah barisnya tidak bertambah (bukti idempotency);
+6. **`dbt build`** lengkap dengan 68 tes data, lalu publikasi.
+
+Kalau satu langkah gagal, commit itu ditandai ❌ merah di GitHub. Gunanya: kesalahan ketahuan **sebelum** sampai ke pipeline yang berjalan, dan orang lain (termasuk perekrut) bisa melihat bahwa proyek ini benar-benar teruji, bukan hanya "jalan di laptop saya".
+
+Karena mesin CI selalu baru dan kosong, CI juga membuktikan bahwa proyek bisa dipasang dari nol. Satu tes sempat lolos di laptop tapi gagal di Linux saat simulasi CI: nama database tes ditulis mati di dalam tes. Hal seperti ini hanya ketahuan di lingkungan yang bersih.
+
+### Konsep 2: Data sampel untuk CI
+
+CI **tidak memanggil USGS atau BMKG**. Alasannya ada tiga: tes harus memberi hasil yang sama setiap kali (data API selalu berubah), tes tidak boleh gagal hanya karena server orang lain sedang mati, dan API publik tidak boleh dibanjiri request dari setiap push.
+
+Jadi CI memakai file contoh di `tests/fixtures/`: 5 gempa USGS, tiga feed BMKG, dan peta. Peta sampel lama hanya berisi 2 provinsi, padahal tes dbt `assert_34_provinces` mewajibkan 34. Solusinya, peta asli **disederhanakan** dengan PostGIS (`ST_SimplifyPreserveTopology`, sekitar 3 km untuk provinsi), sehingga ukurannya hanya 186 KB tetapi tetap lengkap. Dengan begitu **semua** tes dbt ikut berjalan di CI, tidak ada yang dilewati.
+
+### Konsep 3: Lint
+
+*Lint* adalah pemeriksaan kode tanpa menjalankannya: import yang tidak dipakai, variabel yang tidak ada, baris terlalu panjang, pola yang sering menjadi bug. Proyek ini memakai `ruff` dengan aturan yang umum (`E`, `W`, `F`, `I`, `B`, `UP`; lihat `pyproject.toml`). Contoh temuan yang diperbaiki: `zip()` tanpa `strict=` (bisa diam-diam memotong data kalau panjangnya beda).
+
+Aturan bawaan ruff versi terbaru lebih banyak, dan beberapa di antaranya bertentangan dengan keputusan desain. Misalnya `TRY004` meminta `TypeError`, padahal pipeline ini sengaja memakai `ValueError` untuk **semua** input rusak (M1, Konsep 9). Memilih aturan lint juga keputusan, dan alasannya ditulis di `pyproject.toml`.
+
+### Konsep 4: Uji "clone bersih"
+
+"Jalan di laptop saya" belum tentu jalan di laptop orang lain. Laptop pengembang biasanya punya file yang tidak ter-commit (`.env`, data, cache). Uji clone bersih menjawabnya: `git clone` ke folder baru (hanya berisi yang ter-commit), lalu `docker compose up`, dan lihat apakah pipeline benar-benar berjalan sampai dashboard terisi. Pada uji ini, dashboard juga terlihat menampilkan "Data pertama sedang disiapkan…" selama backfill berjalan, bukan error.
+
+### Konsep 5: Rahasia dan data pribadi
+
+Repo publik dibaca siapa saja, dan **riwayat** git ikut terbaca, bukan hanya versi terakhir. Jadi sebelum publikasi diperiksa:
+- tidak ada password, token, atau kunci asli. Yang ada di `docker-compose.yml` dan `.env.example` hanya nilai bawaan untuk pengembangan lokal, dan dituliskan begitu;
+- tidak ada path laptop (`C:/Users/...`), email, atau nama server;
+- file yang hanya untuk internal tidak ikut terbit.
+
+Pemindaiannya memakai `git grep` di semua file, dan `git log -S` untuk mencari di riwayat.
+
+### Latihan M5
+
+1. **Baca workflow CI.** Buka `.github/workflows/ci.yml`. Langkah mana yang membuktikan idempotency? Apa yang terjadi kalau `pytest` gagal: apakah `dbt build` tetap dijalankan?
+2. **Rusak lint dengan sengaja.** Tambahkan `import os` yang tidak dipakai di `src/quake/raw.py`, lalu jalankan `uv run ruff check .`. Apa pesannya? Kembalikan lagi.
+3. **Clone bersih sendiri.** `git clone` proyek ini ke folder lain, matikan stack yang sedang jalan (`docker compose stop`), lalu `docker compose up -d` di folder baru. Berapa menit sampai dashboard terisi?
+4. **Pertanyaan pikir:** kenapa CI memakai data sampel, bukan data asli dari API?
+
+### Pertanyaan wawancara (M5)
+
+**24. "Apa yang dicek CI di proyekmu?"**
+"Setiap push menjalankan lint dengan ruff, 100 tes pytest terhadap PostGIS sungguhan, memuat data sampel dua kali untuk membuktikan tidak ada baris ganda, lalu `dbt build` lengkap dengan 68 tes data. CI tidak memanggil API; datanya file sampel, termasuk peta asli yang disederhanakan supaya tes 34 provinsi tetap berjalan."
+
+**25. "Bagaimana orang lain menjalankan proyekmu?"**
+"Satu perintah: `docker compose up`. Itu menyalakan warehouse, Airflow, dan dashboard. DAG setup otomatis mengunduh peta, backfill USGS sejak 2016, dan menjalankan dbt. Saya mengujinya dari clone bersih, karena laptop pengembang sering punya file yang tidak ter-commit."
+
+**26. "Kalau proyek ini dipakai sungguhan di perusahaan, apa yang akan kamu ubah?"**
+"Password diambil dari secret manager, bukan nilai bawaan; alarm ke chat atau email saat status kesegaran merah; landing zone di object storage seperti S3, bukan disk lokal; Airflow dengan executor yang bisa dibagi ke beberapa mesin; dan dashboard di belakang login. Logika datanya sendiri tidak perlu diubah, karena sudah idempotent, teruji, dan terpisah dari orkestrator."
+
+---
+
 ## Masalah nyata yang dihadapi data engineer
 
 Delapan kelompok masalah yang paling sering muncul di perusahaan, dan contohnya di proyek ini. Bagian ini berguna untuk pertanyaan wawancara "masalah apa yang pernah kamu hadapi?".

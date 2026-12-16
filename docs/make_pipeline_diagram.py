@@ -11,7 +11,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 from matplotlib.patches import Arc, Circle, Ellipse, FancyArrowPatch, FancyBboxPatch, Polygon, Rectangle
 
-BUILT = {"extract": True, "load": True, "raw": True, "transform": True, "serve": True, "airflow": True, "ci": False}
+BUILT = {"extract": True, "load": True, "raw": True, "transform": True, "serve": True, "airflow": True, "ci": True}
 
 BLUE, ORANGE, GREEN, RED, GREY, DARK = "#2f6fab", "#d0812f", "#2e8b57", "#b03a2e", "#9a9a9a", "#333333"
 FILL = {BLUE: "#dbe7f3", ORANGE: "#f9e1c6", GREEN: "#d8efe0", RED: "#f6dcd9", GREY: "#f0f0f0", DARK: "#e6e6e6"}
@@ -166,7 +166,7 @@ tag(168.5, 64.5, BUILT["serve"])
 text(168.5, 61, "SERVE", size=17, color=c, weight="bold")
 
 # ------------------------------------------------------------ footer: CI + credits
-text(2, 5, "CI: GitHub Actions runs pytest + dbt build on every commit", size=10.5, ha="left",
+text(2, 5, "CI: GitHub Actions runs lint + pytest + dbt build on every push", size=10.5, ha="left",
      color=DARK if BUILT["ci"] else GREY)
 tag(68, 5, BUILT["ci"])
 text(178, 6.2, "Data: USGS Earthquake Hazards Program · BMKG", size=10, ha="right", color="#555", style="italic")
