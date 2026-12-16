@@ -316,7 +316,7 @@ uv run dbt docs serve --profiles-dir . --port 8081     # buka http://localhost:8
 
 `quake transform` menjalankan `dbt build` sambil memegang **kunci warehouse** (lihat M3, Konsep 5). Jadi untuk membangun model, pakai perintah itu, bukan `dbt build` langsung. `dbt docs` boleh langsung, karena hanya membaca.
 
-Hasil saat dibangun (17 Des 2026): `dbt build` lolos semua, yaitu 12 model, 2 seed, dan **67 tes data** (64 tes penghalang + 3 tes peringatan), dan `fct_earthquakes` berisi **23.915 gempa**.
+Hasil saat dibangun (17 Des 2026): `dbt build` lolos semua, yaitu 12 model, 2 seed, dan **68 tes data** (65 tes penghalang + 3 tes peringatan), dan `fct_earthquakes` berisi **23.916 gempa**.
 
 ### Konsep 1: Tiga lapisan transformasi
 
@@ -480,7 +480,7 @@ Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 
 "Saya memakai skema bintang. Tabel fakta `fct_earthquakes` punya grain satu gempa: catatan USGS dan BMKG untuk gempa yang sama digabung. Dimensinya provinsi, tanggal (dalam WIB), dan sumber data. Transformasinya bertingkat di dbt: staging untuk merapikan, intermediate untuk menggabung dan mencocokkan, marts untuk tabel akhir."
 
 **11. "Bagaimana kamu menjamin mutu data?"**
-"Ada 67 tes data di setiap `dbt build`. Tes bawaan memeriksa keunikan, nilai kosong, relasi antar-tabel, dan nilai yang diizinkan. Tes khusus memeriksa aturan bisnis, misalnya setiap gempa BMKG muncul tepat sekali setelah digabung, setiap baris fakta berasal dari satu sumber, dan jumlah provinsi tepat 34 supaya `JOIN` tidak diam-diam membuang data. Tiga tes berstatus peringatan, untuk kasus yang butuh penilaian manusia. Kalau satu tes penghalang gagal, model sesudahnya tidak dibangun."
+"Ada 68 tes data di setiap `dbt build`. Tes bawaan memeriksa keunikan, nilai kosong, relasi antar-tabel, dan nilai yang diizinkan. Tes khusus memeriksa aturan bisnis, misalnya setiap gempa BMKG muncul tepat sekali setelah digabung, setiap baris fakta berasal dari satu sumber, dan jumlah provinsi tepat 34 supaya `JOIN` tidak diam-diam membuang data. Tiga tes berstatus peringatan, untuk kasus yang butuh penilaian manusia. Kalau satu tes penghalang gagal, model sesudahnya tidak dibangun."
 
 **12. "Bagaimana mencocokkan data dari dua sumber tanpa ID bersama?"**
 "Dengan aturan jendela waktu dan jarak. Saya tentukan batasnya dari data: pasangan yang benar berselisih paling jauh 6 detik dan 39 km, sedangkan yang tidak punya pasangan tidak punya kandidat dalam 10 menit. Jadi batas 60 detik dan 100 km aman. Pencocokannya satu-lawan-satu, dan ada tes yang memastikan tidak ada pasangan ganda."
@@ -547,7 +547,7 @@ Ada dua keputusan di sini:
 Contoh DAG per jam (`dags/quake_pipeline.py`):
 
 ```python
-ingest("ingest_usgs", "usgs", pool="usgs") >> dbt_build()
+ingest("ingest_usgs", "usgs") >> dbt_build()
 ```
 
 Tanda `>>` berarti "sesudahnya". `dbt build` hanya jalan kalau pengambilan data **sukses**.
@@ -640,6 +640,132 @@ Ada tiga pengaman:
 
 **18. "Apa itu model incremental, dan kapan perlu full refresh?"**
 "Model incremental hanya memproses baris yang baru atau berubah, bukan seluruh tabel. Model lokasi saya turun dari 5 menit ke 3 detik. Perubahannya dideteksi dari ID, koordinat, dan sidik jari peta serta aturan yang dipakai. Jadi peta baru otomatis membuat semua lokasi dihitung ulang. Full refresh tetap perlu kalau struktur kolomnya berubah, dan DAG mingguan saya selalu melakukannya sebagai jaring pengaman."
+
+---
+
+## M4: Dashboard dan analisis
+
+### Apa yang dibangun
+
+| File | Isi |
+|---|---|
+| `docs/design-thinking-dashboard.md` | 5 tahap design thinking: persona, masalah, ide, prototipe, dan hasil uji |
+| `src/quake/dashboard.py` | Semua query dan hitungan dashboard (angka, format Indonesia, WIB, status kesegaran), tanpa Streamlit |
+| `dashboard/app.py` | Tampilan Streamlit: kartu angka, peta, gempa terbaru, dan 5 tab |
+| `dashboard/Dockerfile` | Image kecil khusus dashboard (Streamlit + Plotly saja) |
+| `src/quake/__main__.py` | `quake transform` kini **menerbitkan** marts ke schema `published` setelah semua tes lolos |
+| `transform/analyses/*.sql` | 3 query analisis: gempa M5+ dangkal per wilayah per tahun, bulan paling ramai, selisih magnitudo BMKG vs USGS |
+
+### Cara menjalankan
+
+```bash
+docker compose up -d                 # warehouse + Airflow + dashboard
+```
+
+Buka **http://localhost:8501**. Untuk menjalankan tanpa Docker (butuh warehouse yang sudah hidup):
+
+```bash
+uv run streamlit run dashboard/app.py
+```
+
+Query analisis dikompilasi oleh dbt (Jinja `ref()` diganti nama tabel asli), lalu SQL hasilnya bisa dijalankan di klien database mana pun:
+
+```bash
+cd transform
+uv run dbt compile --profiles-dir . --select "path:analyses"
+# hasilnya di target/compiled/quake/analyses/*.sql
+```
+
+![Lapisan atas dashboard](img/dashboard-ringkasan.png)
+
+### Konsep 1: Dashboard hanya membaca data yang lolos tes
+
+Kalau dashboard membaca langsung tabel `analytics_marts`, ada dua masalah:
+1. Saat `dbt build` berjalan, tabel sedang dibangun ulang, sehingga pembaca bisa melihat setengah data lama dan setengah data baru.
+2. Kalau ada tes yang **gagal**, model sebelumnya sudah terlanjur diganti. Data yang salah langsung tampil.
+
+Solusinya: schema **`published`** (`src/quake/__main__.py:137`). Setelah `dbt build` **lolos semua tes**, `quake transform` menyalin keempat tabel marts ke `published` dalam **satu transaksi**. Kalau build gagal, langkah ini tidak dijalankan (`src/quake/__main__.py:211`), dan dashboard tetap menampilkan data terakhir yang lolos. Pembaca selalu melihat set lama **atau** set baru, tidak pernah campuran, karena di PostgreSQL perintah `create table` / `drop table` juga ikut transaksi.
+
+Di perusahaan pola ini disebut **write-audit-publish (WAP)**: tulis ke tempat tersembunyi, periksa, baru terbitkan. Ikut disimpan `published.build_info`: kapan diterbitkan, versi dbt, jumlah model, dan jumlah tes yang lolos, diambil dari file `run_results.json` milik dbt. Isinya ditampilkan di tab "Kesehatan data".
+
+### Konsep 2: Logika dipisah dari tampilan
+
+`dashboard/app.py` hanya **menyusun tampilan**. Semua angka dihitung di `src/quake/dashboard.py`: `kpis()` untuk kartu, `monthly_counts()` untuk tren (bulan tanpa gempa tetap muncul dengan nilai 0), `province_counts()`, `source_comparison()`, dan seterusnya. Karena fungsi-fungsi itu tidak bergantung pada Streamlit, mereka bisa dites dengan pytest biasa (`tests/test_dashboard.py`): format "23.916", "Magnitudo 5,4 (BMKG)", jam WIB, filter tanggal, gempa terbesar yang seri, dan status kesegaran.
+
+Ini bukan khusus dashboard: memisahkan **logika** dari **lapisan tampilan atau I/O** adalah cara utama membuat kode bisa dites.
+
+### Konsep 3: Cache dan TTL
+
+Setiap klik di Streamlit menjalankan ulang seluruh file `app.py` dari atas. Tanpa cache, setiap klik berarti query 24 ribu baris ke database. `@st.cache_data(ttl=300)` (`dashboard/app.py:30`) menyimpan hasil query selama 300 detik (*TTL*, *time to live*). Setelah itu query dijalankan lagi, sehingga data baru dari Airflow muncul paling lambat 5 menit kemudian.
+
+TTL-nya berbeda per data: peta provinsi 1 jam (hampir tidak pernah berubah), data gempa 5 menit, status kesehatan 1 menit (harus cepat memberi tahu kalau ada masalah). Hasilnya: buka pertama 3,7 detik, buka berikutnya 2,0 detik.
+
+### Konsep 4: Kesegaran data (*data freshness*)
+
+Pipeline yang **diam-diam berhenti** lebih berbahaya daripada yang gagal dengan error: dashboard tetap terlihat normal, padahal datanya sudah basi. Karena itu dashboard memeriksa tiga waktu (`src/quake/dashboard.py:214`):
+
+| Bagian | Diambil dari | 🟡 Terlambat setelah | 🔴 Berhenti setelah |
+|---|---|---|---|
+| BMKG | waktu terakhir snapshot dimuat | 30 menit | 2 jam |
+| USGS | checkpoint USGS | 2 jam | 6 jam |
+| Data terbit | waktu `published` terakhir diisi | 2 jam | 6 jam |
+
+Batasnya diturunkan dari jadwal Airflow: BMKG jalan tiap 10 menit, jadi 30 menit berarti sudah 3 run terlewat. Kartu "Data terakhir masuk" di lapisan atas memakai status **terburuk** dari ketiganya: satu bagian bermasalah sudah cukup untuk memberi peringatan. Status selalu berupa ikon **dan** tulisan, tidak hanya warna, supaya terbaca oleh orang buta warna.
+
+Di perusahaan, pemeriksaan seperti ini biasanya dipasang juga di pipeline (misalnya `dbt source freshness`) dan dihubungkan ke alarm. Di proyek ini cukup ditampilkan di dashboard.
+
+### Konsep 5: Design thinking sebelum menulis kode
+
+Sebelum membuat grafik, ditentukan dulu **siapa** yang membaca dan **apa** yang ingin mereka ketahui dalam 10 detik (`docs/design-thinking-dashboard.md`). Hasilnya empat pertanyaan: di mana paling sering gempa, gempa terbaru apa, bagaimana trennya, dan apakah datanya bisa dipercaya. Keempatnya harus terjawab **tanpa scroll**. Hal-hal lain masuk ke tab.
+
+Beberapa keputusan yang lahir dari sini:
+- **Bahasa dan format orang Indonesia**: "23.916", "Magnitudo 5,4", jam WIB, nama provinsi dalam bahasa Indonesia.
+- **Warna kedalaman satu keluarga biru** (terang = dangkal, gelap = dalam), diperiksa dengan alat validasi buta warna, bukan dikira-kira.
+- **Animasi hanya kalau diminta** (sakelar), karena animasi memperlambat buka pertama dan tidak menjawab pertanyaan utama.
+
+Uji otomatisnya mengubah setiap pertanyaan menjadi syarat yang bisa dicek: angka dashboard = hasil SQL, peta terlihat di layar 1440×900, tidak ada yang terpotong di layar HP 390 px. Dua masalah terbesar (tema gelap dan urutan di HP) baru ketahuan setelah dashboard benar-benar dibuka di browser, bukan dari membaca kode.
+
+### Konsep 6: Container dashboard yang dibatasi
+
+Layanan `dashboard` di `docker-compose.yml` memakai beberapa pembatas:
+- folder proyek di-mount **read-only** (`.:/opt/project:ro`, `docker-compose.yml:72`): dashboard hanya perlu membaca kode;
+- port hanya dibuka untuk laptop sendiri (`127.0.0.1:8501`), tidak untuk jaringan Wi-Fi;
+- berjalan sebagai pengguna `nobody`, bukan root (`dashboard/Dockerfile`);
+- image-nya hanya berisi Streamlit dan Plotly. Sebaliknya, image Airflow tidak berisi Streamlit (`uv sync --no-default-groups`). Setiap image hanya membawa yang dibutuhkan.
+
+*Healthcheck* memanggil `/_stcore/health` milik Streamlit, sehingga `docker compose ps` menunjukkan apakah dashboard benar-benar siap, bukan sekadar prosesnya hidup.
+
+### Konsep 7: Query analisis di dbt (`analyses/`)
+
+File di `transform/analyses/` adalah SQL biasa yang memakai `ref()`, tapi **tidak** dibuat menjadi tabel. dbt hanya mengompilasinya. Gunanya: query eksplorasi ikut tersimpan di repo, ikut lineage, dan otomatis memakai nama tabel yang benar. Contoh hasilnya (17 Des 2026):
+- `busiest_months.sql`: Agustus 2026 (608 gempa, 357 di antaranya di Nusa Tenggara Timur) adalah bulan paling ramai, hampir 4 kali median bulanan (164);
+- `bmkg_vs_usgs_magnitude.sql`: untuk 17 gempa yang ada di kedua katalog, magnitudo BMKG rata-rata sedikit lebih tinggi daripada USGS (0,21 untuk tipe `mb`, 0,10 untuk `mww`). Sampelnya masih kecil, jadi ini belum kesimpulan;
+- `m5_shallow_per_region_per_year.sql`: Bali dan Nusa Tenggara biasanya punya 5–16 gempa M5+ dangkal per tahun, kecuali dua lonjakan: 47 pada 2018 (rangkaian gempa Lombok) dan 77 pada 2026 (54 di antaranya di Nusa Tenggara Timur pada Agustus 2026).
+
+### Latihan M4
+
+1. **Cocokkan angka.** Di dashboard, set magnitudo minimum ke 5. Lalu jalankan `select count(*) from published.fct_earthquakes where magnitude >= 5;` di database. Apakah sama dengan kartu "Jumlah gempa"?
+2. **Simulasikan data basi.** Matikan DAG `quake_bmkg_snapshot` (*pause*) selama 40 menit, lalu buka tab Kesehatan data. Status BMKG menjadi apa? Hidupkan lagi sesudahnya.
+3. **Uji gerbang kualitas.** Baca `src/quake/__main__.py:206-216`. Kalau satu tes dbt gagal, apa yang terjadi pada schema `published`? Apa yang dilihat pengguna dashboard?
+4. **Tulis query analisis sendiri.** Buat `transform/analyses/deepest_quakes.sql`: 10 gempa terdalam beserta provinsinya. Kompilasi dengan `dbt compile`, lalu jalankan SQL hasilnya.
+5. **Pertanyaan pikir:** kenapa TTL cache status kesehatan (60 detik) lebih pendek daripada TTL data gempa (300 detik)?
+
+### Pertanyaan wawancara (M4)
+
+**19. "Bagaimana kamu memastikan dashboard tidak menampilkan data yang salah?"**
+"Dashboard hanya membaca schema `published`. Setelah `dbt build` lolos semua 68 tes, marts disalin ke `published` dalam satu transaksi. Kalau ada tes gagal, penerbitan dibatalkan dan dashboard tetap menampilkan data terakhir yang lolos. Polanya write-audit-publish. Selain itu, tab Kesehatan data menampilkan kapan data terakhir diterbitkan dan berapa tes yang lolos."
+
+**20. "Bagaimana pengguna tahu kalau pipelinenya berhenti?"**
+"Dashboard memeriksa kesegaran tiga bagian: snapshot BMKG, checkpoint USGS, dan waktu terbit terakhir. Batasnya diturunkan dari jadwal, misalnya BMKG terlambat kalau lebih dari 30 menit, karena jadwalnya tiap 10 menit. Status terburuk tampil di lapisan atas sebagai ikon dan teks. Pipeline yang diam-diam berhenti lebih berbahaya daripada yang error, karena dashboard tetap terlihat normal."
+
+**21. "Bagaimana kamu menentukan isi dashboard?"**
+"Saya mulai dari design thinking: tiga persona dan satu operator, lalu empat pertanyaan yang harus terjawab dalam 10 detik tanpa scroll. Yang tidak menjawab pertanyaan itu masuk ke tab. Pengujiannya otomatis: angka di dashboard harus sama dengan hasil SQL, dan tampilan dicek lewat screenshot di layar laptop dan HP. Dua masalah terbesar justru baru ketahuan dari screenshot, bukan dari kode."
+
+**22. "Bagaimana kamu mengetes dashboard?"**
+"Semua hitungan ada di modul Python terpisah tanpa Streamlit, jadi bisa dites dengan pytest: format angka Indonesia, jam WIB, filter, bulan kosong bernilai 0, gempa terbesar yang seri, status kesegaran. Lalu saya cocokkan angka di halaman dengan query langsung ke database, dan memeriksa tampilan di dua ukuran layar."
+
+**23. "Kenapa Streamlit, bukan Metabase atau Power BI?"**
+"Untuk portofolio, Streamlit membuat semuanya berupa kode: bisa di-review, dites, dan dijalankan dengan satu `docker compose up` tanpa lisensi atau akun. Kekurangannya, pengguna bisnis tidak bisa membuat grafik sendiri. Di perusahaan dengan banyak analis, alat BI seperti Metabase lebih cocok, dan tabel `published` saya bisa langsung dihubungkan ke sana."
 
 ---
 

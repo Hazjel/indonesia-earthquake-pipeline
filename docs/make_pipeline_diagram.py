@@ -11,7 +11,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 from matplotlib.patches import Arc, Circle, Ellipse, FancyArrowPatch, FancyBboxPatch, Polygon, Rectangle
 
-BUILT = {"extract": True, "load": True, "raw": True, "transform": True, "serve": False, "airflow": True, "ci": False}
+BUILT = {"extract": True, "load": True, "raw": True, "transform": True, "serve": True, "airflow": True, "ci": False}
 
 BLUE, ORANGE, GREEN, RED, GREY, DARK = "#2f6fab", "#d0812f", "#2e8b57", "#b03a2e", "#9a9a9a", "#333333"
 FILL = {BLUE: "#dbe7f3", ORANGE: "#f9e1c6", GREEN: "#d8efe0", RED: "#f6dcd9", GREY: "#f0f0f0", DARK: "#e6e6e6"}
@@ -149,8 +149,8 @@ arrow(126.5, 33, 133.5, 33, c_t, lw=2.2)
 text(97, 21.3, "data as received", size=10, color="#555")
 text(119, 21, "clean + province\n+ match sources", size=10, color="#555")
 text(141, 21, "star schema\nfor analysis", size=10, color="#555")
-text(97, 16, "23,905 USGS rows\n31 BMKG rows", size=9, color=ORANGE, weight="bold")
-text(141, 16, "23,915 earthquakes\n67 dbt tests pass", size=9, color=c_t, weight="bold")
+text(97, 16, "23,906 USGS rows\n31 BMKG rows", size=9, color=ORANGE, weight="bold")
+text(141, 16, "23,916 earthquakes\n68 dbt tests pass", size=9, color=c_t, weight="bold")
 tag(130, 64.5, BUILT["transform"])
 text(130, 61, "TRANSFORM", size=17, color=c_t, weight="bold")
 text(130, 57.5, "dbt (SQL) + tests", size=10.5, color="#555")

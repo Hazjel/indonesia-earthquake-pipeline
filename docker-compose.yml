@@ -1,6 +1,7 @@
 # `docker compose up -d` starts the warehouse and Airflow, which then runs the whole pipeline:
 # setup once (maps, USGS history, dbt), BMKG every 10 minutes, USGS every hour, a full USGS check weekly.
-# Airflow web UI: http://localhost:8080 (user airflow / password airflow, local development only).
+# Dashboard: http://localhost:8501. Airflow web UI: http://localhost:8080 (user airflow / password airflow,
+# local development only).
 # On Linux, add the line AIRFLOW_UID=<output of `id -u`> to .env once, so Airflow can write data/raw and transform/target
 # in your checkout (Docker Desktop on Windows/macOS does not need it).
 #
@@ -58,6 +59,29 @@ services:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       retries: 10
+
+  # Reads only schema `published` (marts that passed every dbt test) plus a few pipeline timestamps.
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    image: quake-dashboard
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-quake}:${POSTGRES_PASSWORD:-quake}@db:5432/${POSTGRES_DB:-quake}
+    volumes:
+      - .:/opt/project:ro
+    ports:
+      - "127.0.0.1:8501:8501"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   # Airflow's own bookkeeping (DAG runs, task states, users). Kept apart from the warehouse on purpose.
   airflow-db:

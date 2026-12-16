@@ -7,6 +7,7 @@ Layout follows docs/design-thinking-dashboard.md: the top layer answers four que
 import os
 from datetime import UTC, datetime
 
+import pandas as pd
 import plotly.express as px
 import psycopg
 import streamlit as st
@@ -17,6 +18,8 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://quake:quake@localhos
 # Colours from a validated palette (colour-blind safe, see the guide): one blue, light -> dark = shallow -> deep.
 DEPTH_COLOURS = {"dangkal": "#84b9f3", "menengah": "#257de0", "dalam": "#0f4a96"}
 BAR_COLOUR = "#257de0"
+# Sequential blue (light = few, dark = many) for the province map, from the same validated ramp.
+SEQUENTIAL = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
 INK, INK_2, GRID = "#191919", "#666666", "#e7e7e7"
 
 st.set_page_config(page_title="Gempa Indonesia", page_icon="🌏", layout="wide")
@@ -30,10 +33,28 @@ def facts():
         return d.load_facts(conn)
 
 
+@st.cache_data(ttl=3600)
+def provinces():
+    with psycopg.connect(DATABASE_URL) as conn:
+        return d.load_provinces(conn)
+
+
+@st.cache_data(ttl=300)
+def build_info():
+    with psycopg.connect(DATABASE_URL) as conn:
+        return d.load_build_info(conn)
+
+
 @st.cache_data(ttl=60)
 def health():
     with psycopg.connect(DATABASE_URL) as conn:
         return d.load_health(conn)
+
+
+def show(fig):
+    """Every chart: Indonesian number format (5,4 and 5.000) and no Plotly logo."""
+    fig.update_layout(separators=",.")
+    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
 
 
 df_all, status = facts(), health()
@@ -109,7 +130,7 @@ with map_col:
         for trace in fig.data:  # 'dangkal (< 70 km)' etc. in the legend
             trace.name = {"dangkal": "dangkal (< 70 km)", "menengah": "menengah (70–300 km)",
                           "dalam": "dalam (≥ 300 km)"}[trace.name]
-        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+        show(fig)
         st.caption("Titik besar = magnitudo besar. Gempa dangkal biasanya paling terasa di permukaan.")
 
 with recent_col:
@@ -121,19 +142,130 @@ with recent_col:
                     unsafe_allow_html=True)
     st.caption("Di berita, angka magnitudo biasa disebut 'SR'.")
 
-st.subheader("Bagaimana trennya?")
-if not monthly.empty:
-    bars = px.bar(monthly, x="month", y="count", custom_data=["label"], height=260)
-    bars.update_traces(marker_color=BAR_COLOUR, hovertemplate="%{customdata[0]}: %{y} gempa<extra></extra>")
-    bars.update_layout(margin=dict(l=0, r=0, t=10, b=0), bargap=0.15, plot_bgcolor="white",
-                       xaxis=dict(title=None, showgrid=False, color=INK_2),
-                       yaxis=dict(title="Gempa per bulan", gridcolor=GRID, color=INK_2, rangemode="tozero"))
-    st.plotly_chart(bars, width="stretch", config={"displaylogo": False})
+# ------------------------------------------------------------------ detail tabs
+AXES = dict(plot_bgcolor="white", margin=dict(l=0, r=0, t=10, b=0))
+tab_trend, tab_prov, tab_src, tab_list, tab_health = st.tabs(
+    ["Tren", "Per provinsi", "BMKG vs USGS", "Daftar gempa", "Kesehatan data"])
+
+with tab_trend:
+    st.markdown("**Jumlah gempa per bulan** (sesuai filter di samping)")
+    if not monthly.empty:
+        bars = px.bar(monthly, x="month", y="count", custom_data=["label"], height=300)
+        bars.update_traces(marker_color=BAR_COLOUR, hovertemplate="%{customdata[0]}: %{y} gempa<extra></extra>")
+        bars.update_layout(**AXES, bargap=0.15, xaxis=dict(title=None, showgrid=False, color=INK_2),
+                           yaxis=dict(title="Gempa per bulan", gridcolor=GRID, color=INK_2, rangemode="tozero"))
+        show(bars)
+    st.caption("Lonjakan biasanya berasal dari rentetan gempa susulan setelah satu gempa besar, "
+               "misalnya Lombok (Agustus 2018) dan Palu (September 2018).")
+    # Optional animation (design doc idea 10): only built when asked for, never plays by itself.
+    if st.toggle("▶ Tampilkan peta animasi per bulan", help="Peta diputar bulan demi bulan. Tekan ▶ di bawah peta."):
+        frames = df.sort_values("event_time_utc").assign(
+            bulan=pd.to_datetime(df["event_date_wib"]).dt.to_period("M").astype(str),
+            ukuran=(df["magnitude"] - 2).clip(lower=0.5) ** 2,
+        ).sort_values("event_time_utc")
+        frames["label"] = frames["bulan"].map(lambda m: f"{d.MONTHS[int(m[5:]) - 1]} {m[:4]}")
+        anim = px.scatter_map(
+            frames, lat="lat", lon="lon", color="depth_class", size="ukuran", size_max=11, animation_frame="label",
+            category_orders={"depth_class": d.DEPTH_ORDER}, color_discrete_map=DEPTH_COLOURS, hover_data={
+                "ukuran": False, "lat": False, "lon": False, "label": False, "depth_class": False},
+            map_style="carto-positron", center={"lat": -2.5, "lon": 118}, zoom=3.0, opacity=0.75, height=460,
+        )
+        anim.update_layout(margin=dict(l=0, r=0, t=0, b=0), showlegend=False)
+        anim.layout.updatemenus[0].buttons[0].args[1]["frame"]["duration"] = 300  # ms per month
+        anim.layout.sliders[0].currentvalue.prefix = ""
+        show(anim)
+        st.caption("Setiap langkah = satu bulan. Perhatikan Agustus 2018 (Lombok) dan September 2018 (Palu).")
+
+with tab_prov:
+    counts = d.province_counts(df)
+    st.markdown("**Provinsi mana yang paling sering mengalami gempa?** "
+                "Termasuk gempa di laut yang provinsi terdekatnya adalah provinsi itu.")
+    map_col2, rank_col = st.columns([3, 2])
+    with map_col2:
+        choro = px.choropleth_map(
+            counts, geojson=provinces(), locations="province_iso", featureidkey="properties.iso", color="gempa",
+            hover_name="province_name", color_continuous_scale=SEQUENTIAL, map_style="carto-positron",
+            center={"lat": -2.5, "lon": 118}, zoom=3.0, opacity=0.85, height=420,
+        )
+        choro.update_traces(hovertemplate="<b>%{hovertext}</b><br>%{z} gempa<extra></extra>",
+                            marker_line_color="white", marker_line_width=0.5)
+        choro.update_layout(margin=dict(l=0, r=0, t=0, b=0),
+                            coloraxis_colorbar=dict(title="Gempa", thickness=10, len=0.6, tickformat=",d"))
+        show(choro)
+    with rank_col:
+        top = counts.head(10).iloc[::-1]
+        rank = px.bar(top, x="gempa", y="province_name", orientation="h", height=420, text="gempa")
+        rank.update_traces(marker_color=BAR_COLOUR, textposition="outside", cliponaxis=False,
+                           texttemplate="%{x:,}", hovertemplate="%{y}: %{x:,} gempa<extra></extra>")
+        rank.update_layout(**AXES, xaxis=dict(visible=False, range=[0, top["gempa"].max() * 1.18]),
+                           yaxis=dict(title=None, color=INK))
+        show(rank)
+    st.markdown("**Per provinsi per tahun**")
+    st.dataframe(d.province_by_year(df), width="stretch", height=320)
+    st.caption("Peta memakai 34 provinsi (batas 2017). Sejak 2022 Indonesia punya 38 provinsi; gempa di empat "
+               "provinsi baru Papua masih tercatat sebagai Papua atau Papua Barat.")
+
+with tab_src:
+    cmp = d.source_comparison(df)
+    s1, s2, s3 = st.columns(3)
+    s1.metric("Tercatat di keduanya", d.fmt_int(cmp["both"]), border=True)
+    s2.metric("Hanya USGS", d.fmt_int(cmp["usgs_only"]), border=True)
+    s3.metric("Hanya BMKG", d.fmt_int(cmp["bmkg_only"]), border=True,
+              help="Kebanyakan gempa kecil yang dirasakan warga: BMKG mencatatnya, USGS tidak.")
+    if cmp["both"]:
+        pairs = cmp["pairs"].assign(lokasi=cmp["pairs"].apply(d.location_label, axis=1),
+                                    waktu=cmp["pairs"]["event_time_utc"].map(d.wib_time))
+        scatter = px.scatter(pairs, x="usgs_magnitude", y="bmkg_magnitude", custom_data=["lokasi", "waktu"],
+                             height=380)
+        lo, hi = pairs[["usgs_magnitude", "bmkg_magnitude"]].min().min() - 0.2, \
+            pairs[["usgs_magnitude", "bmkg_magnitude"]].max().max() + 0.2
+        scatter.add_shape(type="line", x0=lo, y0=lo, x1=hi, y1=hi, line=dict(color="#c2c2c2", dash="dash"))
+        scatter.update_traces(marker=dict(color=BAR_COLOUR, size=10, line=dict(color="white", width=2)),
+                              hovertemplate="%{customdata[0]}<br>%{customdata[1]}<br>"
+                                            "USGS %{x} · BMKG %{y}<extra></extra>")
+        scatter.update_layout(**AXES, xaxis=dict(title="Magnitudo menurut USGS", gridcolor=GRID, range=[lo, hi]),
+                              yaxis=dict(title="Magnitudo menurut BMKG", gridcolor=GRID, range=[lo, hi]))
+        show(scatter)
+        st.caption(f"Garis putus-putus = kedua lembaga memberi angka yang sama. Titik di atas garis berarti BMKG "
+                   f"memberi angka lebih tinggi; rata-rata selisihnya {d.fmt_mag(cmp['mean_diff'])}. "
+                   f"Ini baru {cmp['both']} pasangan, karena BMKG hanya menyimpan gempa terbaru dan riwayatnya kita "
+                   f"kumpulkan sendiri sejak Desember 2026. Jenis magnitudonya juga bisa berbeda.")
+    else:
+        st.info("Belum ada gempa yang tercatat di kedua sumber dalam filter ini.")
+
+with tab_list:
+    st.markdown("**50 gempa terakhir** (sesuai filter). Di berita, angka magnitudo biasa disebut 'SR'.")
+    st.dataframe(d.latest_table(df), width="stretch", hide_index=True, height=520)
+
+with tab_health:
+    info = build_info()
+    st.markdown("**Apakah datanya bisa dipercaya?** Bagian ini memantau pipeline yang mengisi dashboard.")
+    parts = {"bmkg": ("Snapshot BMKG", "setiap 10 menit"), "usgs": ("Pemeriksaan USGS", "setiap jam"),
+             "published": ("Publikasi data teruji", "setiap jam, setelah semua tes lolos")}
+    h1, h2, h3 = st.columns(3)
+    for col, (part, (name, schedule)) in zip((h1, h2, h3), parts.items()):
+        ic, label = d.STATUS[d.freshness(part, status[part])]
+        col.metric(name, f"{ic} {label}", border=True)
+        when = d.wib_time(status[part]) if status[part] else "belum pernah"
+        col.caption(f"Terakhir: {when} ({d.ago(status[part])}). Jadwal: {schedule}.")
+    if info:
+        st.success(f"Build terakhir yang dipublikasikan: {info['models']} model dibangun, "
+                   f"{info['tests_passed']} tes kualitas lolos"
+                   + (f", {info['tests_warned']} peringatan" if info["tests_warned"] else "")
+                   + f" (dbt {info['dbt_version']}, {d.wib_time(info['published_at'])}).", icon="✅")
+    st.markdown(
+        "**Batasan data yang perlu diketahui**\n"
+        "- Riwayat BMKG baru dikumpulkan sejak Desember 2026; sebelum itu hanya data USGS.\n"
+        "- USGS jarang mencatat gempa kecil (di bawah sekitar magnitudo 4) di Indonesia.\n"
+        "- Peta provinsi memakai 34 provinsi (batas 2017).\n"
+        "- \"Dirasakan\" berarti ada laporan dari warga; tidak ada laporan bukan berarti tidak terasa.\n"
+        "- Gempa di laut diberi provinsi daratan terdekat (sampai 370 km)."
+    )
 
 st.divider()
 st.caption(
     "Data: USGS Earthquake Hazards Program (FDSN) dan BMKG (Data Terbuka BMKG). "
     "Peta: geoBoundaries (© kontributor OpenStreetMap, ODbL), Natural Earth, latar peta © CARTO. "
     f"Data di dashboard ini lolos semua tes kualitas; terakhir dipublikasikan {d.ago(status['published'])}. "
-    f"Diperbarui {datetime.now(UTC):%H.%M} UTC."
+    f"Halaman dibuka {d.wib_time(datetime.now(UTC))}."
 )

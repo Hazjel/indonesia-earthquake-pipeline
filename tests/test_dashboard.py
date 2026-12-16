@@ -101,3 +101,9 @@ def test_one_stopped_part_makes_the_whole_status_red():
     health = {"bmkg": NOW, "usgs": NOW, "published": None}
     assert d.overall_freshness(health, NOW) == "stopped"
     assert d.overall_freshness({"bmkg": NOW, "usgs": NOW, "published": NOW}, NOW) == "ok"
+
+
+def test_felt_text_never_shows_none_or_nan():
+    rows = pd.DataFrame({"felt_description": ["III Kab. Manggarai", None, float("nan"), "  "],
+                         "has_felt_report": [True, True, False, False]})
+    assert [d.felt_text(r) for _, r in rows.iterrows()] == ["III Kab. Manggarai", "ya", "–", "–"]

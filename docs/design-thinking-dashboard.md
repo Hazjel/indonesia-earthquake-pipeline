@@ -145,7 +145,25 @@ Kalau ada tugas yang gagal, kembali ke tahap 3 atau 4, perbaiki, lalu uji lagi. 
 | Format Indonesia + WIB, label "Magnitudo x,y" | ✅ "23.916", "Magnitudo 4,4 (USGS, mb)", "16 Des 2026, 09.36 WIB", "Laut, dekat Maluku", "Filipina" | – | ✅ |
 | Layar HP (390 px) | ⚠️ Tidak ada yang terpotong, tapi peta muncul sebelum daftar gempa terbaru, padahal persona Rina butuh daftar itu dulu | Kolom ditukar: gempa terbaru dulu, baru peta | ✅ ([screenshot](img/dashboard-hp.png)) |
 | Aksesibilitas warna | ✅ Palet kedalaman (3 tingkat biru) lolos validator: urutan terang→gelap, selisih terlihat, kontras ≥ 2:1 | – | ✅ |
-| Kecepatan | ✅ 4,3 detik sampai "Gempa terbaru" tampil (data sudah ter-cache) | Waktu buka pertama diukur lagi di Docker | ⏳ |
+| Kecepatan | ✅ 4,3 detik sampai "Gempa terbaru" tampil (data sudah ter-cache) | Waktu buka pertama diukur lagi di Docker | ✅ (lihat tahap 2–3) |
 | Logika dashboard | ✅ 15 tes pytest: format angka, WIB, filter (termasuk tanggal WIB), gempa terbesar seri, bulan kosong = 0, status kesegaran | – | ✅ |
 
 Pelajaran dari tahap ini: dua masalah terbesar (tema gelap dan urutan di HP) **tidak akan ketahuan dari kode saja**. Keduanya baru terlihat setelah dashboard benar-benar dibuka, di dua ukuran layar.
+
+#### Prototipe tahap 2–3: tab detail dan animasi (17 Des 2026)
+
+| Tugas uji | Hasil pertama | Perbaikan | Hasil akhir |
+|---|---|---|---|
+| Provinsi teratas = SQL | ✅ Maluku 5.115, Maluku Utara 3.879, Sulawesi Utara 3.350, sama dengan query langsung ke `published` | – | ✅ |
+| Lonjakan NTB 2018 terlihat | ✅ Tabel provinsi × tahun: NTB 213 gempa pada 2018, tahun lain 28–61 | – | ✅ |
+| Total semua bulan = total gempa | ✅ Jumlah grafik bulanan 23.916 = jumlah baris fakta | – | ✅ |
+| Tab BMKG vs USGS = SQL | ✅ 17 pasangan, 23.888 hanya USGS, 11 hanya BMKG, rata-rata selisih magnitudo BMKG − USGS 0,19 | – | ✅ |
+| Kolom "Dirasakan" terbaca | ❌ Tertulis "None" untuk gempa tanpa laporan | Fungsi `felt_text` yang aman untuk nilai kosong, plus tes pytest | ✅ |
+| Format angka Indonesia di grafik | ❌ Grafik Plotly memakai format Inggris ("5,115", "0.5") | Pemisah `",."` di semua grafik, format colorbar dan label batang diatur | ✅ |
+| Jam di kaki halaman | ❌ Masih UTC | Diubah ke WIB | ✅ |
+| Animasi peta per bulan | ✅ Hanya muncul kalau sakelar dinyalakan, jadi tidak memperlambat buka pertama; tombol putar berjalan | – | ✅ |
+| Tab Kesehatan data | ✅ Tiga status kesegaran (BMKG, USGS, data terbit), info build dbt (12 model, 68 tes lolos), daftar keterbatasan data | – | ✅ |
+| Kecepatan di Docker | ✅ 3,7 detik buka pertama, 2,0 detik buka berikutnya | – | ✅ |
+| Logika dashboard | ✅ 16 tes pytest | – | ✅ |
+
+Status 🔴 untuk data basi diuji lewat pytest (fungsi `freshness` dengan waktu buatan), bukan dengan membuat database benar-benar basi.

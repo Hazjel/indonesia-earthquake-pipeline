@@ -18,8 +18,9 @@ OUTSIDE_PROVINCES = "Di luar provinsi Indonesia"
 FACTS_SQL = """
 select f.earthquake_id, f.event_time_utc, f.event_date_wib, f.lat, f.lon, f.depth_km, f.depth_class,
        f.magnitude, f.magnitude_type, f.magnitude_class, f.primary_source, f.in_usgs, f.in_bmkg,
-       f.location_type, p.province_name, p.region, f.country_name_id, f.has_felt_report,
-       f.felt_description, f.tsunami_potential
+       f.location_type, f.province_iso, p.province_name, p.region, f.country_name_id, f.has_felt_report,
+       f.felt_description, f.tsunami_potential, f.usgs_magnitude, f.usgs_magnitude_type, f.bmkg_magnitude,
+       f.source_time_diff_s, f.source_distance_km
 from published.fct_earthquakes as f
 left join published.dim_province as p using (province_iso)
 """
@@ -30,9 +31,29 @@ def load_facts(conn: psycopg.Connection) -> pd.DataFrame:
     df = pd.DataFrame(cur.fetchall(), columns=[c.name for c in cur.description])
     df["event_time_utc"] = pd.to_datetime(df["event_time_utc"], utc=True)
     df["event_date_wib"] = pd.to_datetime(df["event_date_wib"]).dt.date
-    for column in ("lat", "lon", "depth_km", "magnitude"):
+    for column in ("lat", "lon", "depth_km", "magnitude", "usgs_magnitude", "bmkg_magnitude",
+                   "source_time_diff_s", "source_distance_km"):
         df[column] = pd.to_numeric(df[column])
     return df
+
+
+def load_provinces(conn: psycopg.Connection) -> dict:
+    """Province shapes as GeoJSON for the choropleth, simplified (~1 km) so the page stays light."""
+    rows = conn.execute("""
+        select province_iso, province_name, st_asgeojson(st_simplifypreservetopology(geom, 0.01))::json
+        from published.dim_province
+    """).fetchall()
+    return {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"iso": iso, "name": name}, "geometry": geometry}
+        for iso, name, geometry in rows
+    ]}
+
+
+def load_build_info(conn: psycopg.Connection) -> dict | None:
+    """What the last published dbt build verified (written by `quake transform`)."""
+    cur = conn.execute("select published_at, dbt_version, models, tests_passed, tests_warned from published.build_info")
+    row = cur.fetchone()
+    return dict(zip([c.name for c in cur.description], row)) if row else None
 
 
 def load_health(conn: psycopg.Connection) -> dict[str, datetime | None]:
@@ -88,6 +109,58 @@ def monthly_counts(df: pd.DataFrame) -> pd.DataFrame:
 
 def latest(df: pd.DataFrame, n: int = 5) -> pd.DataFrame:
     return df.sort_values("event_time_utc", ascending=False).head(n)
+
+
+def province_counts(df: pd.DataFrame) -> pd.DataFrame:
+    """Quakes per province (on land or at sea nearest to it), most first."""
+    located = df[df["province_iso"].notna()]
+    out = (located.groupby(["province_iso", "province_name"])
+           .agg(gempa=("earthquake_id", "size"), m5=("magnitude", lambda m: int((m >= 5).sum())))
+           .reset_index().sort_values(["gempa", "province_name"], ascending=[False, True]))
+    return out
+
+
+def province_by_year(df: pd.DataFrame) -> pd.DataFrame:
+    """Rows: provinces (most quakes first); columns: years; values: number of quakes."""
+    located = df[df["province_name"].notna()]
+    table = pd.crosstab(located["province_name"], pd.to_datetime(located["event_date_wib"]).dt.year)
+    table = table.loc[table.sum(axis=1).sort_values(ascending=False).index]
+    table.index.name, table.columns.name = "Provinsi", None
+    return table
+
+
+def source_comparison(df: pd.DataFrame) -> dict:
+    """How the two catalogues relate in the selection: overlap counts and the matched pairs."""
+    both = df[df["in_usgs"] & df["in_bmkg"]]
+    return {
+        "both": len(both),
+        "usgs_only": int((df["in_usgs"] & ~df["in_bmkg"]).sum()),
+        "bmkg_only": int((df["in_bmkg"] & ~df["in_usgs"]).sum()),
+        "pairs": both,
+        "mean_diff": float((both["bmkg_magnitude"] - both["usgs_magnitude"]).mean()) if len(both) else None,
+    }
+
+
+def felt_text(row) -> str:
+    """BMKG's own felt description (e.g. 'III Kab. Manggarai'), 'ya' for USGS felt reports, else '–'."""
+    if pd.notna(row["felt_description"]) and str(row["felt_description"]).strip():
+        return str(row["felt_description"]).strip()
+    return "ya" if row["has_felt_report"] else "–"
+
+
+def latest_table(df: pd.DataFrame, n: int = 50) -> pd.DataFrame:
+    """The n most recent quakes, as a table with Indonesian headings."""
+    rows = latest(df, n)
+    return pd.DataFrame({
+        "Waktu (WIB)": rows["event_time_utc"].map(wib_time),
+        "Magnitudo": rows["magnitude"].map(fmt_mag),
+        "Sumber": rows.apply(lambda r: "BMKG" if r["primary_source"] == "BMKG" else f"USGS ({r['magnitude_type']})",
+                             axis=1),
+        "Lokasi": rows.apply(location_label, axis=1),
+        "Kedalaman": rows["depth_km"].round().astype(int).astype(str) + " km",
+        "Dirasakan": rows.apply(felt_text, axis=1),
+        "Potensi tsunami (BMKG)": rows["tsunami_potential"].fillna("–"),
+    })
 
 
 # ------------------------------------------------------------------ wording (Indonesian)

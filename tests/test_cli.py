@@ -165,9 +165,16 @@ def test_bmkg_skips_when_the_warehouse_stays_busy(db, test_db_url, monkeypatch):
     assert stopped.value.code == cli.NOT_READY  # skipped; the next snapshot comes 10 minutes later
 
 
-def test_publish_copies_the_marts_in_one_step(db, monkeypatch):
+def test_publish_copies_the_marts_in_one_step(db, monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "MARTS_SCHEMA", "test_marts")
     monkeypatch.setattr(cli, "PUBLISHED_TABLES", ("fct_earthquakes",))
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "run_results.json").write_text(json.dumps({
+        "metadata": {"dbt_version": "1.12.8"},
+        "results": [{"unique_id": "model.quake.x", "status": "success"},
+                    {"unique_id": "test.quake.a", "status": "pass"}, {"unique_id": "test.quake.b", "status": "warn"}],
+    }))
+    monkeypatch.setattr(cli, "TRANSFORM_DIR", tmp_path)
     db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
     db.execute("create schema test_marts; create table test_marts.fct_earthquakes as select 1 as earthquake_id")
     db.commit()
@@ -178,6 +185,7 @@ def test_publish_copies_the_marts_in_one_step(db, monkeypatch):
         cli.publish_marts(db)  # a second publish replaces, not appends
         assert db.execute("select count(*) from published.fct_earthquakes").fetchone()[0] == 2
         assert raw.get_state(db, "marts_published") is not None
+        assert db.execute("select models, tests_passed, tests_warned from published.build_info").fetchone() == (1, 1, 1)
     finally:
         db.rollback()
         db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")

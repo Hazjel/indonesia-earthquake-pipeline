@@ -14,6 +14,7 @@ consistent version of the raw tables, whether a step was started by Airflow or b
 """
 
 import argparse
+import json
 import logging
 import os
 import shutil
@@ -143,6 +144,16 @@ def publish_marts(conn) -> None:
     for table in PUBLISHED_TABLES:  # fixed names, never user input
         conn.execute(f"drop table if exists published.{table}")
         conn.execute(f"create table published.{table} as select * from {MARTS_SCHEMA}.{table}")
+    # What this build verified, for the dashboard's data-health tab (from dbt's own run_results.json).
+    results = json.loads((TRANSFORM_DIR / "target" / "run_results.json").read_text(encoding="utf-8"))
+    kinds = [(r["unique_id"].split(".")[0], r["status"]) for r in results["results"]]
+    conn.execute("drop table if exists published.build_info")
+    conn.execute("""
+        create table published.build_info as
+        select now() as published_at, %s::text as dbt_version, %s::int as models, %s::int as tests_passed,
+               %s::int as tests_warned
+    """, [results["metadata"]["dbt_version"], kinds.count(("model", "success")),
+          kinds.count(("test", "pass")), kinds.count(("test", "warn"))])
     raw.set_state(conn, "marts_published", datetime.now(UTC))
     conn.commit()
     log.info("published %s for the dashboard", ", ".join(PUBLISHED_TABLES))
