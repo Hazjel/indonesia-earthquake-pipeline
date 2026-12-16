@@ -308,7 +308,7 @@ Pertanyaan lanjutan yang mungkin muncul:
 ```bash
 uv run quake boundaries                                # sekali saja: muat peta provinsi dan negara
 cd transform
-uv run dbt build --profiles-dir .                      # bangun semua model + jalankan semua tes (±5 menit)
+uv run dbt build --profiles-dir .                      # bangun semua model + jalankan semua tes (±5,5 menit)
 uv run dbt docs generate --profiles-dir .              # buat dokumentasi + diagram lineage
 uv run dbt docs serve --profiles-dir . --port 8081     # buka http://localhost:8081
 ```
@@ -412,12 +412,14 @@ Aturannya diperiksa **dari atas ke bawah**, dan urutan ini penting. Versi pertam
 
 Angka 370 km = **200 mil laut**, yaitu lebar zona ekonomi eksklusif. Hasilnya: 78% `sea`, 16% `land`, 6% `foreign`, dan 0,1% `open_ocean`.
 
-**"Terdekat" harus diukur dalam km.** Indeks spasial mengurutkan poligon menurut derajat lintang/bujur. Cara ini cepat, tapi kadang menempatkan poligon yang sedikit lebih jauh di urutan pertama. Contoh nyata: gempa `us70005x4r` sempat diberi NTB (73,4 km), padahal NTT lebih dekat (73,1 km). Caranya sekarang (`transform/macros/search_box.sql`):
+**"Terdekat" harus diukur dalam km.** Indeks spasial mengurutkan poligon menurut derajat lintang/bujur. Cara ini cepat, tapi kadang menempatkan poligon yang sedikit lebih jauh di urutan pertama. Contoh nyata: gempa `us70005x4r` sempat diberi NTB (73,4 km), padahal NTT lebih dekat (73,1 km). Caranya sekarang:
 1. poligon terdekat menurut derajat dipakai sebagai **batas atas** jarak dalam meter;
-2. batas itu diubah menjadi kotak lintang/bujur yang **sengaja dibuat sedikit lebih besar**;
-3. semua poligon yang menyentuh kotak itu diukur dalam km, dan yang terdekat dipilih.
+2. `ST_DWithin` versi geography (permukaan bumi yang melengkung) mengambil **semua** poligon dalam batas itu, dengan bantuan indeks geography;
+3. semua kandidat itu diukur dalam km, dan yang terdekat dipilih.
 
-Poligon yang lebih dekat dari batas pasti menyentuh kotaknya, jadi tidak ada kandidat yang terlewat. Ini sudah dicek: untuk 1.000 gempa laut acak, hasilnya sama persis dengan mengukur jarak ke **semua** 34 provinsi satu per satu.
+Kuncinya, penyaring di langkah 2 dan pengukur di langkah 3 memakai **ukuran jarak yang sama**, jadi tidak mungkin ada kandidat yang terlewat.
+
+Ada pelajaran di sini. Versi sebelumnya menyaring dengan kotak lintang/bujur di peta datar. Hasilnya cocok dengan cek 1.000 gempa acak, tapi review menunjukkan kasus tepi yang bisa lolos: di bumi yang melengkung, sisi poligon sedikit melengkung keluar dari kotak datar itu. Selisihnya hanya puluhan meter, tapi klaim "tepat" harus benar-benar tepat. **Lolos tes pada data yang ada belum berarti benar untuk semua kasus.**
 
 Provinsi dengan gempa terbanyak adalah Maluku, Maluku Utara, dan Sulawesi Utara, yang berada di sekitar Laut Maluku, salah satu zona tektonik paling aktif di dunia.
 
@@ -425,11 +427,11 @@ Catatan jujur:
 - Peta terbuka yang tersedia masih **34 provinsi (batas 2017)**. Sejak 2022 Indonesia punya 38 provinsi karena Papua dimekarkan. Gempa di Papua Selatan, Papua Tengah, Papua Pegunungan, dan Papua Barat Daya masih tercatat sebagai "Papua" atau "Papua Barat".
 - Aturan "lebih dekat ke negara lain" hanya perkiraan batas laut, bukan garis batas resmi. Contohnya, gempa jauh di selatan Jawa yang lebih dekat ke Pulau Christmas tercatat sebagai `foreign` (wilayah Australia).
 - Dua peta yang berbeda tidak selalu sepakat di perbatasan. Ada 138 gempa di dalam poligon "Indonesia" milik Natural Earth yang tidak masuk poligon provinsi mana pun dari geoBoundaries (137 tercatat `sea`, 1 tercatat `foreign`). Aturannya: **peta provinsi yang dipakai**, dan poligon Indonesia dari Natural Earth tidak dipakai sama sekali.
-- Peta adalah **snapshot utuh**. Kalau file peta baru tidak memuat suatu provinsi, provinsi itu ikut dihapus dalam transaksi yang sama, bukan tertinggal dari peta lama. Supaya file yang **terpotong** tidak ikut menghapus provinsi yang sah, ada **kontrak kelengkapan** (`src/quake/boundaries.py`):
+- **Peta baru boleh menambah wilayah, tapi tidak boleh diam-diam menghapusnya.** Kalau file peta baru tidak memuat wilayah yang sudah tersimpan, misalnya karena unduhan terpotong atau kode provinsi berganti, file itu **ditolak** dan peta lama tetap utuh. Kalau sumbernya memang menghapus suatu wilayah, penghapusannya dilakukan dengan sengaja (manual) sebelum memuat. Untuk pemuatan pertama ada **kontrak kelengkapan** (`src/quake/boundaries.py`):
   - peta provinsi harus berisi tepat 34 provinsi;
-  - peta negara harus memuat semua tetangga yang dipakai aturan lokasi.
+  - peta negara harus memuat tetangga yang dipakai aturan lokasi.
 
-  Snapshot dengan kode ganda, atau poligon yang menjadi kosong setelah diperbaiki PostGIS, juga ditolak di dalam transaksi. Peta lama tetap utuh. Kalau suatu saat ada peta 38 provinsi, angka kontraknya diubah dengan sengaja.
+  Snapshot dengan kode ganda, atau poligon yang menjadi kosong setelah diperbaiki PostGIS, juga ditolak di dalam transaksi. Kalau suatu saat ada peta 38 provinsi, kontraknya diubah dengan sengaja.
 
 ### Konsep 7: SCD (*Slowly Changing Dimension*)
 
@@ -451,7 +453,7 @@ Versi pertama model lokasi tidak selesai setelah 10 menit. Saya cari penyebabnya
 
 Setelah diperbaiki: 99 detik. Pelajarannya, query yang lambat hampir selalu karena **terlalu banyak pekerjaan yang tidak perlu**. Kurangi pekerjaannya dulu, baru cari cara lain.
 
-Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 200 detik, karena setiap gempa laut kini diukur ke semua poligon di sekitarnya, bukan hanya 1. Ini **trade-off yang disengaja**: akurasi lebih penting daripada 2 menit. Ada juga percobaan yang gagal: menyaring kandidat dengan `ST_DWithin` versi geography tidak selesai dalam 10 menit, karena fungsi itu tidak memakai indeks dan menghitung jarak penuh ke setiap poligon. Menyaring dengan kotak lintang/bujur lewat indeks jauh lebih murah. Langkah berikutnya (M3) adalah membuat model ini **incremental**, sehingga setiap run hanya menghitung lokasi gempa yang baru atau berubah, bukan 24 ribu gempa dari awal.
+Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 260 detik (seluruh `dbt build` ±5,5 menit), karena setiap gempa laut kini diukur ke semua poligon di sekitarnya, bukan hanya 1. Ini **trade-off yang disengaja**: akurasi lebih penting daripada 2 menit. Ada juga percobaan yang gagal: `ST_DWithin` versi geography sempat tidak selesai dalam 10 menit. Penyebabnya, tabel peta hanya punya indeks **geometry** (derajat), sedangkan `geom::geography` butuh **indeks ekspresi geography** sendiri. Tanpa indeks itu, jarak penuh dihitung ke setiap poligon. Setelah indeksnya dibuat (`src/quake/raw.py`), cara ini cukup cepat sekaligus tepat. Pelajarannya, indeks hanya membantu kalau bentuk ekspresi di query **sama persis** dengan bentuk yang diindeks. Langkah berikutnya (M3) adalah membuat model ini **incremental**, sehingga setiap run hanya menghitung lokasi gempa yang baru atau berubah, bukan 24 ribu gempa dari awal.
 
 ### Latihan M2
 

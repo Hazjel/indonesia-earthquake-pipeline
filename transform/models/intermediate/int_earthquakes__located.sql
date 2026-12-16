@@ -7,14 +7,12 @@
 -- Province polygons win where the two boundary files overlap (Papua-PNG and Timor borders); a point on
 -- the border of two polygons gets the one with the lowest code, so the result is deterministic.
 --
--- Nearest polygon, exactly, in kilometres. The GiST index ranks polygons by lon/lat degrees (<->), which
--- is fast but can put a slightly farther polygon first. So: (1) the nearest polygon by degrees gives an
--- upper bound in metres, (2) that bound becomes a lon/lat box made deliberately a little too large
--- (110 km per degree of latitude is less than the real 110.6+, and 111.32 km x cos(latitude) per degree of
--- longitude is less than the real value), (3) every polygon whose bounding box touches that box is measured
--- in km, and the closest wins. A polygon closer than the bound must touch the box, so the candidate set is
--- complete by construction, and the index keeps it cheap.
--- Distances are computed only for quakes at sea, and only against countries near Indonesia.
+-- Nearest polygon, in kilometres on the curved earth. The geometry index ranks polygons by lon/lat
+-- degrees (<->), which is fast but can put a slightly farther polygon first. So: (1) the nearest polygon by
+-- degrees gives an upper bound in metres; (2) ST_DWithin on geography (with its own index) collects every
+-- polygon within that bound, using the same distance it is ranked by, so none can be missed; (3) the
+-- closest in km wins. Distances are computed only for quakes at sea, and only against countries near
+-- Indonesia.
 with quakes as (
     select *, st_setsrid(st_makepoint(lon, lat), 4326) as point
     from {{ ref('int_earthquakes__unified') }}
@@ -49,7 +47,7 @@ measured as (
             limit 1
         ) as bound
         join {{ ref('stg_geo__provinces') }} as p
-            on p.geom && {{ search_box('l.point', 'bound.bound_m') }}
+            on st_dwithin(p.geom::geography, l.point::geography, bound.bound_m)
         order by km, p.province_iso
         limit 1
     ) as np on true
@@ -65,7 +63,7 @@ measured as (
         ) as bound
         join {{ ref('stg_geo__countries') }} as c
             on  c.geom && st_makeenvelope(85, -25, 155, 20, 4326)
-            and c.geom && {{ search_box('l.point', 'bound.bound_m') }}
+            and st_dwithin(c.geom::geography, l.point::geography, bound.bound_m)
         order by km, c.country_code
         limit 1
     ) as nc on true

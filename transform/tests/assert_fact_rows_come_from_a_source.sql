@@ -8,6 +8,7 @@ where (f.usgs_event_id is null and f.bmkg_event_id is null)
    or f.in_bmkg is distinct from (f.bmkg_event_id is not null)
    or f.primary_source is distinct from case when f.in_bmkg then 'BMKG' else 'USGS' end
    or (f.usgs_event_id is not null
-       and not exists (select 1 from {{ ref('stg_usgs__events') }} as u where u.usgs_event_id = f.usgs_event_id))
+       and not exists (select 1 from {{ ref('stg_usgs__events') }} as u
+                       where u.usgs_event_id = f.usgs_event_id and u.event_type = 'earthquake'))
    or (f.bmkg_event_id is not null
        and not exists (select 1 from {{ ref('int_bmkg__events') }} as b where b.bmkg_event_id = f.bmkg_event_id))

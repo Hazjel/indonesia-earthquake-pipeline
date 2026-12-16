@@ -65,38 +65,48 @@ def test_load_provinces_into_postgis_twice(conn, tmp_path, two_province_contract
     assert inside == [("ID-YO", True)]
 
 
-def test_new_snapshot_replaces_the_old_one_completely(conn, tmp_path, two_province_contract):
+def stored_areas(conn):
+    return conn.execute("select iso_code, round(st_area(geom)::numeric, 6) from raw.provinces order by 1").fetchall()
+
+
+def test_snapshot_that_drops_a_stored_area_is_rejected_and_the_old_map_kept(conn, tmp_path, two_province_contract):
     full = doc("geoboundaries_idn_adm1_sample.json")  # Bali + Yogyakarta
     load(conn, tmp_path, full)
-    renamed = json.loads(json.dumps(full))
-    for f in renamed["features"]:
+    conn.commit()
+    before = stored_areas(conn)
+    recoded = json.loads(json.dumps(full))
+    for f in recoded["features"]:
         if f["properties"]["shapeISO"] == "ID-BA":
-            f["properties"]["shapeISO"] = "ID-XX"  # the source re-coded a province
-    load(conn, tmp_path, renamed)
-    assert stored_codes(conn) == ["ID-XX", "ID-YO"]  # the old code is gone, not left behind
+            f["properties"]["shapeISO"] = "ID-XX"  # same count, but Bali would disappear
+    with pytest.raises(ValueError, match="would remove"):
+        load(conn, tmp_path, recoded)
+    conn.rollback()
+    assert stored_areas(conn) == before
 
 
 def test_truncated_snapshot_is_rejected_and_the_old_map_kept(conn, tmp_path, two_province_contract):
     full = doc("geoboundaries_idn_adm1_sample.json")
     load(conn, tmp_path, full)
     conn.commit()
+    before = stored_areas(conn)
     one = {**full, "features": full["features"][:1]}  # e.g. a download cut short
     with pytest.raises(ValueError, match="expected 2"):
         load(conn, tmp_path, one)
     conn.rollback()
-    assert stored_codes(conn) == ["ID-BA", "ID-YO"]
+    assert stored_areas(conn) == before
 
 
 def test_polygon_that_repairs_to_nothing_is_rejected_and_the_old_map_kept(conn, tmp_path, two_province_contract):
     full = doc("geoboundaries_idn_adm1_sample.json")
     load(conn, tmp_path, full)
     conn.commit()
+    before = stored_areas(conn)  # codes and areas: the old geometry itself must survive, not just its code
     flat = json.loads(json.dumps(full))
     flat["features"][0]["geometry"] = {"type": "Polygon", "coordinates": [[[110, -7], [111, -7], [112, -7], [110, -7]]]}
     with pytest.raises(ValueError, match="unusable geometry"):  # collinear: ST_MakeValid gives an empty area
         load(conn, tmp_path, flat)
     conn.rollback()
-    assert stored_codes(conn) == ["ID-BA", "ID-YO"]
+    assert stored_areas(conn) == before
 
 
 def test_snapshot_with_duplicate_codes_is_rejected(conn, tmp_path, two_province_contract):

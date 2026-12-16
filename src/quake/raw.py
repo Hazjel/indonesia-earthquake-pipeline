@@ -88,6 +88,9 @@ create table if not exists raw.countries (
 -- Spatial indexes: the transform step asks "which polygon contains / is nearest to this point?"
 create index if not exists provinces_geom_idx on raw.provinces using gist (geom);
 create index if not exists countries_geom_idx on raw.countries using gist (geom);
+-- ...and "which polygons are within N metres?" on the curved earth (ST_DWithin on geography).
+create index if not exists provinces_geog_idx on raw.provinces using gist ((geom::geography));
+create index if not exists countries_geog_idx on raw.countries using gist ((geom::geography));
 """
 
 # Simplified boundary files can contain self-intersections; ST_MakeValid repairs them so that
@@ -219,10 +222,15 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
         if len(codes) != len(set(codes)):
             raise ValueError(f"duplicate {key} in {path.name}")
         boundaries.check_complete(source, codes)
-        # A map is a complete snapshot: an area missing from the new file is removed too, in the same
-        # transaction as the upsert below, so the table is never a mix of two snapshots.
+        # A new map may add areas but never silently drop one we already have: a truncated or re-coded
+        # file would otherwise delete e.g. Bali. If the source really dropped an area, remove it on purpose
+        # (`delete from raw.provinces where iso_code = '...'`) before loading.
         # (`table` and `key` are fixed names from the line above, never user input.)
-        conn.execute(f"delete from {table} where {key} <> all(%s)", [codes])
+        dropped = conn.execute(
+            f"select array_agg({key} order by {key}) from {table} where {key} <> all(%s)", [codes]
+        ).fetchone()[0]
+        if dropped:
+            raise ValueError(f"{path.name} would remove {dropped}; remove them on purpose if the source dropped them")
     else:
         raise ValueError(f"unknown source directory: {path}")
     for row in rows:
