@@ -132,8 +132,8 @@ def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_ur
     assert published == [cli.Path(target)] and not cli.Path(target).exists()  # cleaned up afterwards
     assert seen["cwd"] == cli.TRANSFORM_DIR and (cli.TRANSFORM_DIR / "dbt_project.yml").exists()
     assert seen["lock_free"] is False  # no ingestion can change raw data while dbt reads it
-    assert seen["env"]["POSTGRES_DB"] == "quake_test"  # dbt builds in the database that was locked
-    assert seen["env"]["POSTGRES_PORT"] == str(psycopg.connect(test_db_url).info.port)
+    with psycopg.connect(test_db_url) as locked:  # dbt builds in the database that was locked
+        assert (seen["env"]["POSTGRES_DB"], seen["env"]["POSTGRES_PORT"]) == (locked.info.dbname, str(locked.info.port))
 
     monkeypatch.setattr(cli.subprocess, "run", lambda command, cwd, env: subprocess.CompletedProcess(command, 2))
     with pytest.raises(SystemExit, match="dbt build failed"):
