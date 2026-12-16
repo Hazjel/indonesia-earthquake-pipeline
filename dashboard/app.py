@@ -301,7 +301,7 @@ def health_panel():
     parts = {"bmkg": ("Snapshot BMKG", "setiap 10 menit"), "usgs": ("Pemeriksaan USGS", "setiap jam"),
              "published": ("Publikasi data teruji", "setiap jam, setelah semua tes penghalang lolos")}
     h1, h2, h3 = st.columns(3)
-    for col, (part, (name, schedule)) in zip((h1, h2, h3), parts.items()):
+    for col, (part, (name, schedule)) in zip((h1, h2, h3), parts.items(), strict=True):
         ic, label = d.STATUS[d.freshness(part, status[part])]
         col.metric(name, f"{ic} {label}", border=True)
         when = d.wib_time(status[part]) if status[part] else "belum pernah"

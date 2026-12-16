@@ -39,7 +39,8 @@ BASELINE_START = datetime(2016, 1, 1, tzinfo=UTC)  # history the project promise
 CHECKPOINT = "usgs_updated_after"  # hourly: events from the last LOOKBACK
 CHECKPOINT_FULL = "usgs_full_updated_after"  # weekly --full: the whole history since BASELINE_START
 LOOKBACK = timedelta(days=30)
-OVERLAP = timedelta(hours=1)  # re-ask a little: absorbs up to 1 h of clock skew or late indexing; upserts make it harmless
+# Re-ask a little: absorbs up to 1 h of clock skew or late indexing; upserts make the repeat harmless.
+OVERLAP = timedelta(hours=1)
 # Parsers turn every malformed response into ValueError (pydantic's ValidationError and JSON errors are ValueErrors).
 # Anything else is a bug in our code and must crash, not quarantine good data.
 DATA_ERRORS = (ValueError,)
@@ -193,7 +194,8 @@ def run_usgs(conn, client, start: datetime, end: datetime, updated_after: dateti
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="quake", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(prog="quake", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("bmkg")
     incremental = sub.add_parser("usgs")

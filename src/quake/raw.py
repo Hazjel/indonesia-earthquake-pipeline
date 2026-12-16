@@ -53,7 +53,8 @@ create table if not exists raw.bmkg_events (
     first_loaded_at timestamptz not null default now(),
     last_loaded_at  timestamptz not null default now(),
     -- BMKG has no event id; within one feed, the origin time (to the second) identifies a quake.
-    -- Two different quakes in the same second would collide; load_file() rejects such a snapshot (not seen in practice).
+    -- Two different quakes in the same second would collide; load_file() rejects such a snapshot
+    -- (not seen in practice).
     primary key (feed, event_time_utc)
 );
 

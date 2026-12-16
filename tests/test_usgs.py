@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import httpx
@@ -15,7 +16,7 @@ END = datetime(2026, 12, 16, tzinfo=UTC)
 
 def assert_contiguous(spans, start, end):
     assert spans[0][0] == start and spans[-1][1] == end
-    assert all(a[1] == b[0] for a, b in zip(spans, spans[1:])), "gap or overlap between windows"
+    assert all(a[1] == b[0] for a, b in pairwise(spans)), "gap or overlap between windows"
 
 
 def test_windows_cover_range_without_gaps():
@@ -65,7 +66,8 @@ def test_fetch_detects_the_limit_and_sends_updatedafter(monkeypatch):
         seen.append(request.url.params)
         if "updatedafter" in request.url.params:
             return httpx.Response(200, content=b'{"features": []}')
-        return httpx.Response(400, text="Error 400: Bad Request\n\n23905 matching events exceeds search limit of 20000.")
+        message = "Error 400: Bad Request\n\n23905 matching events exceeds search limit of 20000."
+        return httpx.Response(400, text=message)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     with pytest.raises(TooManyEvents):

@@ -50,7 +50,8 @@ def load(conn, tmp_path, document):
 
 
 def test_load_provinces_into_postgis_twice(conn, tmp_path, two_province_contract):
-    path = raw.land(tmp_path, "geoboundaries", "idn-adm1", (FIXTURES / "geoboundaries_idn_adm1_sample.json").read_bytes())
+    sample = (FIXTURES / "geoboundaries_idn_adm1_sample.json").read_bytes()
+    path = raw.land(tmp_path, "geoboundaries", "idn-adm1", sample)
     assert raw.load_file(conn, path) == (2, 2)
     assert raw.load_file(conn, path) == (2, 0)  # idempotent: reference data is replaced, not duplicated
     # Yogyakarta city lies inside the Yogyakarta polygon, and the stored geometry is valid

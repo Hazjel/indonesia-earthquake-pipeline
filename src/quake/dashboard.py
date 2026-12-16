@@ -54,7 +54,7 @@ def load_build_info(conn: psycopg.Connection) -> dict | None:
     """What the last published dbt build verified (written by `quake transform`)."""
     cur = conn.execute("select published_at, dbt_version, models, tests_passed, tests_warned from published.build_info")
     row = cur.fetchone()
-    return dict(zip([c.name for c in cur.description], row)) if row else None
+    return dict(zip([c.name for c in cur.description], row, strict=True)) if row else None
 
 
 def load_snapshot(conn: psycopg.Connection) -> dict:

@@ -58,7 +58,8 @@ def parse(doc: dict) -> list[tuple[UsgsEvent, dict]]:
         raise ValueError("USGS response has no 'features' list")
     try:
         return [(UsgsEvent.from_feature(f), f) for f in features]
-    except (KeyError, TypeError, AttributeError, OverflowError, OSError) as exc:  # missing keys, bad types, absurd epochs
+    # missing keys, bad types, absurd epochs
+    except (KeyError, TypeError, AttributeError, OverflowError, OSError) as exc:
         raise ValueError(f"malformed USGS feature: {exc!r}") from exc
 
 

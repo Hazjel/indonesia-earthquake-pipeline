@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      # Same image as docker-compose.yml, on the same host port, so the project's defaults work unchanged.
+      db:
+        image: postgis/postgis:17-3.7
+        env:
+          POSTGRES_USER: quake
+          POSTGRES_PASSWORD: quake
+          POSTGRES_DB: quake
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U quake"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      QUAKE_DATA_DIR: ci-data
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.16"
+          python-version: "3.12"
+
+      - name: Install the project
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Unit and integration tests
+        run: uv run pytest -q
+
+      - name: Load the sample data (no network calls to USGS or BMKG)
+        run: |
+          uv run python tests/fixtures/ci/land_samples.py "$QUAKE_DATA_DIR"
+          uv run quake reload
+
+      - name: Loading again adds no duplicate rows
+        run: |
+          count() { uv run python -c "import psycopg; c = psycopg.connect('postgresql://quake:quake@localhost:5433/quake'); print(c.execute('select (select count(*) from raw.usgs_events) + (select count(*) from raw.bmkg_events)').fetchone()[0])"; }
+          before=$(count)
+          uv run quake reload
+          after=$(count)
+          echo "raw rows: $before before, $after after a second load"
+          test "$before" = "$after"
+
+      - name: dbt build (models and data tests) and publish
+        run: uv run quake transform

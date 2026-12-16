@@ -11,9 +11,11 @@ NOW = datetime(2026, 12, 17, 3, 0, tzinfo=UTC)
 def quakes():
     rows = [
         # id, UTC time, magnitude, location, province, region, country, in_usgs, in_bmkg, felt
-        ("a", "2018-08-05 11:46:38", 6.9, "land", "Nusa Tenggara Barat", "Bali dan Nusa Tenggara", None, True, False, True),
+        ("a", "2018-08-05 11:46:38", 6.9, "land", "Nusa Tenggara Barat", "Bali dan Nusa Tenggara", None,
+         True, False, True),
         ("b", "2018-09-28 10:02:43", 7.5, "land", "Sulawesi Tengah", "Sulawesi", None, True, False, True),
-        ("c", "2026-12-16 00:47:27", 3.8, "sea", "Nusa Tenggara Timur", "Bali dan Nusa Tenggara", None, False, True, True),
+        ("c", "2026-12-16 00:47:27", 3.8, "sea", "Nusa Tenggara Timur", "Bali dan Nusa Tenggara", None,
+         False, True, True),
         ("d", "2026-12-15 13:11:00", 4.9, "foreign", None, None, "Filipina", True, False, False),
         ("e", "2016-03-02 12:49:48", 7.5, "open_ocean", None, None, None, True, False, False),
     ]

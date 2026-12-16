@@ -27,8 +27,18 @@ dashboard = [
 ]
 dev = [
     "pytest>=9.2.0",
+    "ruff>=0.17.7",
 ]
 
 [tool.uv]
 # `uv sync` installs everything for local work; the Docker images pick only what they need.
 default-groups = ["dev", "dashboard"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, import order, bugbear (likely bugs), pyupgrade (current Python syntax).
+# Not the stylistic defaults: e.g. TRY004 would ask for TypeError where the pipeline deliberately raises
+# ValueError for every malformed input (see DATA_ERRORS in src/quake/__main__.py).
+select = ["E", "W", "F", "I", "B", "UP"]

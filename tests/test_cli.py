@@ -13,10 +13,10 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import psycopg
 import pytest
+from test_raw import T0, bmkg_doc, usgs_doc
 
 import quake.__main__ as cli
 from quake import raw, usgs
-from test_raw import T0, bmkg_doc, usgs_doc
 
 
 @pytest.fixture
@@ -86,7 +86,8 @@ def test_hourly_run_uses_its_own_checkpoint(db, fake_usgs):
     full = state(db, cli.CHECKPOINT_FULL)
     cli.main(["usgs"])
     assert state(db, cli.CHECKPOINT) > full  # the hourly checkpoint moved...
-    assert state(db, cli.CHECKPOINT_FULL) == full  # ...the weekly one did not, so the weekly run still sees old revisions
+    # ...the weekly one did not, so the weekly run still sees old revisions
+    assert state(db, cli.CHECKPOINT_FULL) == full
 
 
 def test_reload_skips_a_bad_file_loads_the_rest_and_fails_visibly(db, tmp_path):
@@ -100,7 +101,8 @@ def test_reload_skips_a_bad_file_loads_the_rest_and_fails_visibly(db, tmp_path):
         cli.main(["reload"])
     db.rollback()
     assert db.execute("select count(*) from raw.bmkg_events where feed = 'gempaterkini'").fetchone()[0] == 15
-    assert db.execute("select count(*) from raw.bmkg_events where feed = 'autogempa'").fetchone()[0] == 1  # after the bad one
+    # after the bad one
+    assert db.execute("select count(*) from raw.bmkg_events where feed = 'autogempa'").fetchone()[0] == 1
     assert bad.exists()  # reload reports but never renames: a code bug must not quarantine good files
 
 

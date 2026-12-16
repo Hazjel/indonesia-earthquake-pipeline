@@ -92,7 +92,8 @@ def monitor(cx, cy, color):
     ax.plot([x0 + 3 + i * 2.9 for i in range(5)], [y0 + 6, y0 + 8.5, y0 + 7, y0 + 10.6, y0 + 9.6],
             color=color, lw=1.6, marker="o", ms=3)
     ax.add_patch(Rectangle((cx - 1, y0 - 2.2), 2, 2.2, fc=color, ec=color))
-    ax.add_patch(FancyBboxPatch((cx - 4.5, y0 - 3.2), 9, 1.2, boxstyle="round,pad=0,rounding_size=0.5", fc=color, ec=color))
+    ax.add_patch(FancyBboxPatch((cx - 4.5, y0 - 3.2), 9, 1.2, boxstyle="round,pad=0,rounding_size=0.5",
+                                fc=color, ec=color))
 
 
 # ------------------------------------------------------------ orchestration band (top)
