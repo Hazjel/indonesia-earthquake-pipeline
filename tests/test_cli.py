@@ -116,7 +116,7 @@ def test_warehouse_lock_keeps_a_second_session_out(db, test_db_url):
 def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_url, monkeypatch):
     seen = {}
     published = []
-    monkeypatch.setattr(cli, "publish_marts", lambda conn: published.append(True))
+    monkeypatch.setattr(cli, "publish_marts", lambda conn, target: published.append(target))
 
     def fake_dbt(command, cwd, env):
         seen.update(command=command, cwd=cwd, env=env, lock_free=lock_is_free(test_db_url))
@@ -124,17 +124,18 @@ def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_ur
 
     monkeypatch.setattr(cli.subprocess, "run", fake_dbt)
     cli.main(["transform", "--full-refresh"])
-    assert seen["command"][1:] == ["build", "--profiles-dir", ".", "--full-refresh"]
+    assert seen["command"][1:4] == ["build", "--profiles-dir", "."] and seen["command"][-1] == "--full-refresh"
+    target = seen["command"][seen["command"].index("--target-path") + 1]  # a fresh directory for this build only
+    assert published == [cli.Path(target)] and not cli.Path(target).exists()  # cleaned up afterwards
     assert seen["cwd"] == cli.TRANSFORM_DIR and (cli.TRANSFORM_DIR / "dbt_project.yml").exists()
     assert seen["lock_free"] is False  # no ingestion can change raw data while dbt reads it
     assert seen["env"]["POSTGRES_DB"] == "quake_test"  # dbt builds in the database that was locked
     assert seen["env"]["POSTGRES_PORT"] == str(psycopg.connect(test_db_url).info.port)
-    assert published == [True]  # all tests passed -> published
 
     monkeypatch.setattr(cli.subprocess, "run", lambda command, cwd, env: subprocess.CompletedProcess(command, 2))
     with pytest.raises(SystemExit, match="dbt build failed"):
         cli.main(["transform"])
-    assert published == [True]  # a failed build is never published
+    assert len(published) == 1  # a failed build is never published
 
 
 def test_transform_follows_the_lock_connection_even_when_the_url_names_no_port(db, test_db_url, monkeypatch):
@@ -148,7 +149,7 @@ def test_transform_follows_the_lock_connection_even_when_the_url_names_no_port(d
     monkeypatch.setenv("PGPORT", str(port))
     monkeypatch.setattr(cli, "DATABASE_URL", make_conninfo(**parts))
     seen = {}
-    monkeypatch.setattr(cli, "publish_marts", lambda conn: None)
+    monkeypatch.setattr(cli, "publish_marts", lambda conn, target: None)
     monkeypatch.setattr(cli.subprocess, "run",
                         lambda command, cwd, env: seen.update(env=env) or subprocess.CompletedProcess(command, 0))
     cli.main(["transform"])
@@ -165,28 +166,73 @@ def test_bmkg_skips_when_the_warehouse_stays_busy(db, test_db_url, monkeypatch):
     assert stopped.value.code == cli.NOT_READY  # skipped; the next snapshot comes 10 minutes later
 
 
+def write_build(target, statuses, nodes=None):
+    """A fake dbt build in `target`: run_results.json with these statuses, manifest.json with `nodes`."""
+    target.mkdir(exist_ok=True)
+    (target / "run_results.json").write_text(json.dumps({
+        "metadata": {"dbt_version": "1.12.8"},
+        "results": [{"unique_id": uid, "status": status} for uid, status in statuses.items()],
+    }))
+    manifest = {uid: {} for uid in (statuses if nodes is None else nodes)}
+    (target / "manifest.json").write_text(json.dumps({"nodes": {**manifest, "analysis.quake.a": {}}}))
+    return target
+
+
 def test_publish_copies_the_marts_in_one_step(db, monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "MARTS_SCHEMA", "test_marts")
-    monkeypatch.setattr(cli, "PUBLISHED_TABLES", ("fct_earthquakes",))
-    (tmp_path / "target").mkdir()
-    (tmp_path / "target" / "run_results.json").write_text(json.dumps({
-        "metadata": {"dbt_version": "1.12.8"},
-        "results": [{"unique_id": "model.quake.x", "status": "success"},
-                    {"unique_id": "test.quake.a", "status": "pass"}, {"unique_id": "test.quake.b", "status": "warn"}],
-    }))
-    monkeypatch.setattr(cli, "TRANSFORM_DIR", tmp_path)
+    monkeypatch.setattr(cli, "PUBLISHED_TABLES", ("fct_earthquakes", "dim_date"))
+    target = write_build(tmp_path / "build", {"model.quake.x": "success", "test.quake.a": "pass",
+                                              "test.quake.b": "warn"})
     db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
     db.execute("create schema test_marts; create table test_marts.fct_earthquakes as select 1 as earthquake_id")
+    db.execute("create table test_marts.dim_date as select 1 as d")
     db.commit()
     try:
-        cli.publish_marts(db)
+        cli.publish_marts(db, target)
         assert db.execute("select count(*) from published.fct_earthquakes").fetchone()[0] == 1
         db.execute("insert into test_marts.fct_earthquakes values (2)")
-        cli.publish_marts(db)  # a second publish replaces, not appends
+        cli.publish_marts(db, target)  # a second publish replaces, not appends
         assert db.execute("select count(*) from published.fct_earthquakes").fetchone()[0] == 2
         assert raw.get_state(db, "marts_published") is not None
         assert db.execute("select models, tests_passed, tests_warned from published.build_info").fetchone() == (1, 1, 1)
+
+        # Failing half-way (here: the second table is gone) publishes nothing: the old set stays whole.
+        db.execute("insert into test_marts.fct_earthquakes values (3); drop table test_marts.dim_date")
+        db.commit()
+        with pytest.raises(psycopg.errors.UndefinedTable):
+            cli.publish_marts(db, target)
+        db.rollback()  # what closing the CLI's connection does
+        assert db.execute("select count(*) from published.fct_earthquakes").fetchone()[0] == 2
+        assert db.execute("select count(*) from published.dim_date").fetchone()[0] == 1
     finally:
         db.rollback()
         db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
         db.commit()
+
+
+@pytest.mark.parametrize("statuses, nodes", [
+    ({"model.quake.x": "success", "test.quake.a": "fail"}, None),  # a failed test
+    ({"model.quake.x": "success", "test.quake.a": "skipped"}, None),
+    ({"model.quake.x": "success"}, ["model.quake.x", "test.quake.a"]),  # tests excluded from the build
+])
+def test_a_build_that_did_not_run_and_pass_everything_is_not_published(tmp_path, statuses, nodes):
+    with pytest.raises(SystemExit, match="not publishing"):
+        cli.checked_results(write_build(tmp_path, statuses, nodes))
+
+
+def test_bmkg_health_counts_only_feeds_fetched_live(db, monkeypatch):
+    from quake import dashboard
+
+    def fetch(client, feed):
+        if feed == "autogempa":
+            raise httpx.ConnectError("network down")
+        return json.dumps(bmkg_doc(feed)).encode()
+
+    monkeypatch.setattr(cli.bmkg, "fetch", fetch)
+    with pytest.raises(SystemExit):  # one feed failed
+        cli.main(["bmkg"])
+    db.rollback()
+    assert state(db, "bmkg_gempaterkini_snapshot") is not None and state(db, "bmkg_autogempa_snapshot") is None
+    assert dashboard.load_health(db)["bmkg"] is None  # one feed never delivered: not green
+    cli.main(["reload"])  # replaying files is not a live snapshot
+    assert state(db, "bmkg_autogempa_snapshot") is None

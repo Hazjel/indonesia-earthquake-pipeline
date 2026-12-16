@@ -4,7 +4,9 @@ Layout follows docs/design-thinking-dashboard.md: the top layer answers four que
 (where do quakes happen most, the latest quakes, the trend, can the data be trusted); detail tabs follow.
 """
 
+import html
 import os
+import time
 from datetime import UTC, datetime
 
 import pandas as pd
@@ -16,7 +18,9 @@ from quake import dashboard as d
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://quake:quake@localhost:5433/quake")
 # Colours from a validated palette (colour-blind safe, see the guide): one blue, light -> dark = shallow -> deep.
-DEPTH_COLOURS = {"dangkal": "#84b9f3", "menengah": "#257de0", "dalam": "#0f4a96"}
+DEPTH_COLOURS = {"dangkal": "#84b9f3", "menengah": "#257de0", "dalam": "#0f4a96", "tidak diketahui": "#a3a3a3"}
+DEPTH_NAMES = {"dangkal": "dangkal (< 70 km)", "menengah": "menengah (70–300 km)", "dalam": "dalam (≥ 300 km)",
+               "tidak diketahui": "tidak diketahui"}
 BAR_COLOUR = "#257de0"
 # Sequential blue (light = few, dark = many) for the province map, from the same validated ramp.
 SEQUENTIAL = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
@@ -28,21 +32,10 @@ st.markdown("<style>.block-container {padding-top: 1.2rem; padding-bottom: 1rem;
 
 
 @st.cache_data(ttl=300, show_spinner="Memuat data gempa…")
-def facts():
+def snapshot():
+    """Facts, province shapes and build info from one publication, cached together."""
     with psycopg.connect(DATABASE_URL) as conn:
-        return d.load_facts(conn)
-
-
-@st.cache_data(ttl=3600)
-def provinces():
-    with psycopg.connect(DATABASE_URL) as conn:
-        return d.load_provinces(conn)
-
-
-@st.cache_data(ttl=300)
-def build_info():
-    with psycopg.connect(DATABASE_URL) as conn:
-        return d.load_build_info(conn)
+        return d.load_snapshot(conn)
 
 
 @st.cache_data(ttl=60)
@@ -57,7 +50,24 @@ def show(fig):
     st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
 
 
-df_all, status = facts(), health()
+def wait_and_retry(message: str):
+    """Shown on a fresh install (nothing published yet) or when the database is unreachable; checks again."""
+    st.header("Gempa di sekitar Indonesia")
+    st.info(message, icon="⏳")
+    time.sleep(30)
+    st.rerun()
+
+
+try:
+    snap = snapshot()
+except psycopg.errors.UndefinedTable:  # schema `published` does not exist yet
+    wait_and_retry("Data pertama sedang disiapkan oleh pipeline (unduh riwayat USGS lalu tes dbt; "
+                   "pada instalasi baru bisa 10–20 menit). Halaman ini memeriksa lagi setiap 30 detik.")
+except psycopg.OperationalError:
+    wait_and_retry("Database belum bisa dihubungi. Halaman ini mencoba lagi setiap 30 detik.")
+df_all = snap["facts"]
+if df_all.empty:
+    wait_and_retry("Belum ada data gempa yang lolos tes. Halaman ini memeriksa lagi setiap 30 detik.")
 
 # ------------------------------------------------------------------ sidebar: filters
 with st.sidebar:
@@ -66,8 +76,8 @@ with st.sidebar:
     period = st.date_input("Rentang tanggal (WIB)", value=(first, last), min_value=first, max_value=last,
                            format="DD/MM/YYYY")
     start, end = period if len(period) == 2 else (period[0], period[0])
-    min_mag = st.select_slider("Magnitudo minimum", options=[0.0, 3.0, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0],
-                               value=0.0, format_func=lambda m: "semua" if m == 0 else d.fmt_mag(m))
+    min_mag = st.select_slider("Magnitudo minimum", options=[None, 3.0, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0],
+                               value=None, format_func=lambda m: "semua" if m is None else d.fmt_mag(m))
     regions = st.multiselect(
         "Wilayah", ["Sumatera", "Jawa", "Bali dan Nusa Tenggara", "Kalimantan", "Sulawesi", "Maluku", "Papua",
                     d.OUTSIDE_PROVINCES],
@@ -77,9 +87,18 @@ with st.sidebar:
 
 df = d.filter_quakes(df_all, start, end, min_mag, regions, source)
 k = d.kpis(df)
-monthly = d.monthly_counts(df)
-state = d.overall_freshness(status)
-icon, word = d.STATUS[state]
+monthly = d.monthly_counts(df, start, end)
+
+
+@st.fragment(run_every="60s")
+def freshness_card():
+    """Re-checked every minute, so a page left open turns yellow/red when the pipeline stops."""
+    status = health()
+    icon, word = d.STATUS[d.overall_freshness(status)]
+    st.metric("Data terakhir masuk", f"{icon} {word}", border=True,
+              help="Hijau: data BMKG dan USGS masuk sesuai jadwal. Kuning: terlambat. Merah: berhenti.")
+    st.caption(f"BMKG {d.ago(status['bmkg'])} · USGS {d.ago(status['usgs'])}")
+
 
 # ------------------------------------------------------------------ top layer
 st.header("Gempa di sekitar Indonesia")
@@ -96,9 +115,8 @@ if k["biggest"] is not None:
               help="Di berita, angka magnitudo ini biasa disebut 'SR'.")
     prefix = f"{k['biggest_ties']} gempa dengan magnitudo ini; terbaru: " if k["biggest_ties"] > 1 else ""
     c3.caption(f"{prefix}{d.location_label(b)}, {d.wib_time(b['event_time_utc'])}")
-c4.metric("Data terakhir masuk", f"{icon} {word}", border=True,
-          help="Hijau: data BMKG dan USGS masuk sesuai jadwal. Kuning: terlambat. Merah: berhenti.")
-c4.caption(f"BMKG {d.ago(status['bmkg'])} · USGS {d.ago(status['usgs'])}")
+with c4:
+    freshness_card()
 
 # Latest quakes first: on a phone the columns stack, and someone who just felt a quake wants that list
 # before the map (persona Rina in docs/design-thinking-dashboard.md).
@@ -110,11 +128,12 @@ with map_col:
         st.info("Tidak ada gempa yang cocok dengan filter.")
     else:
         points = df.assign(
-            ukuran=(df["magnitude"] - 2).clip(lower=0.5) ** 2,
+            ukuran=((df["magnitude"] - 2).clip(lower=0.5) ** 2).fillna(0.25),
             lokasi=df.apply(d.location_label, axis=1),
             waktu=df["event_time_utc"].map(d.wib_time),
-            magnitudo=df["magnitude"].map(d.fmt_mag),
-            kedalaman=df["depth_km"].round().astype(int).astype(str) + " km",
+            magnitudo=df.apply(d.magnitude_label, axis=1),
+            kedalaman=df["depth_km"].map(d.fmt_depth),
+            depth_class=df["depth_class"].fillna("tidak diketahui"),
         )
         fig = px.scatter_map(
             points, lat="lat", lon="lon", color="depth_class", size="ukuran",
@@ -122,14 +141,13 @@ with map_col:
             custom_data=["waktu", "magnitudo", "lokasi", "kedalaman"], size_max=11,
             map_style="carto-positron", center={"lat": -2.5, "lon": 118}, zoom=3.0, opacity=0.6, height=430,
         )
-        fig.update_traces(hovertemplate="<b>Magnitudo %{customdata[1]}</b><br>%{customdata[2]}<br>"
+        fig.update_traces(hovertemplate="<b>%{customdata[1]}</b><br>%{customdata[2]}<br>"
                                         "%{customdata[0]}<br>Kedalaman %{customdata[3]}<extra></extra>")
         fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), legend=dict(
             title_text="Kedalaman", orientation="h", y=1.0, x=0, yanchor="bottom",
             bgcolor="rgba(255,255,255,0.85)", font=dict(color=INK_2)))
         for trace in fig.data:  # 'dangkal (< 70 km)' etc. in the legend
-            trace.name = {"dangkal": "dangkal (< 70 km)", "menengah": "menengah (70–300 km)",
-                          "dalam": "dalam (≥ 300 km)"}[trace.name]
+            trace.name = DEPTH_NAMES[trace.name]
         show(fig)
         st.caption("Titik besar = magnitudo besar. Gempa dangkal biasanya paling terasa di permukaan.")
 
@@ -137,7 +155,7 @@ with recent_col:
     st.subheader("Gempa terbaru")
     for _, q in d.latest(df).iterrows():
         felt = " · dirasakan" if q["has_felt_report"] else ""
-        st.markdown(f"**{d.magnitude_label(q)}**  \n{d.location_label(q)}  \n"
+        st.markdown(f"**{d.magnitude_label(q)}**  \n{html.escape(d.location_label(q))}  \n"
                     f"<span style='color:{INK_2}'>{d.wib_time(q['event_time_utc'])}{felt}</span>",
                     unsafe_allow_html=True)
     st.caption("Di berita, angka magnitudo biasa disebut 'SR'.")
@@ -158,10 +176,15 @@ with tab_trend:
     st.caption("Lonjakan biasanya berasal dari rentetan gempa susulan setelah satu gempa besar, "
                "misalnya Lombok (Agustus 2018) dan Palu (September 2018).")
     # Optional animation (design doc idea 10): only built when asked for, never plays by itself.
-    if st.toggle("▶ Tampilkan peta animasi per bulan", help="Peta diputar bulan demi bulan. Tekan ▶ di bawah peta."):
-        frames = df.sort_values("event_time_utc").assign(
+    # Plotly only adds play controls with two or more frames, so one month (or none) gets no animation.
+    enough = pd.to_datetime(df["event_date_wib"]).dt.to_period("M").nunique() >= 2
+    if st.toggle("▶ Tampilkan peta animasi per bulan", disabled=not enough,
+                 help="Peta diputar bulan demi bulan. Tekan ▶ di bawah peta." if enough
+                 else "Animasi butuh gempa di paling sedikit dua bulan; perlebar filter."):
+        frames = df.assign(
             bulan=pd.to_datetime(df["event_date_wib"]).dt.to_period("M").astype(str),
-            ukuran=(df["magnitude"] - 2).clip(lower=0.5) ** 2,
+            ukuran=((df["magnitude"] - 2).clip(lower=0.5) ** 2).fillna(0.25),
+            depth_class=df["depth_class"].fillna("tidak diketahui"),
         ).sort_values("event_time_utc")
         frames["label"] = frames["bulan"].map(lambda m: f"{d.MONTHS[int(m[5:]) - 1]} {m[:4]}")
         anim = px.scatter_map(
@@ -183,11 +206,11 @@ with tab_prov:
     map_col2, rank_col = st.columns([3, 2])
     with map_col2:
         choro = px.choropleth_map(
-            counts, geojson=provinces(), locations="province_iso", featureidkey="properties.iso", color="gempa",
+            counts, geojson=snap["provinces"], locations="province_iso", featureidkey="properties.iso", color="gempa",
             hover_name="province_name", color_continuous_scale=SEQUENTIAL, map_style="carto-positron",
             center={"lat": -2.5, "lon": 118}, zoom=3.0, opacity=0.85, height=420,
         )
-        choro.update_traces(hovertemplate="<b>%{hovertext}</b><br>%{z} gempa<extra></extra>",
+        choro.update_traces(hovertemplate="<b>%{hovertext}</b><br>%{z:,} gempa<extra></extra>",
                             marker_line_color="white", marker_line_width=0.5)
         choro.update_layout(margin=dict(l=0, r=0, t=0, b=0),
                             coloraxis_colorbar=dict(title="Gempa", thickness=10, len=0.6, tickformat=",d"))
@@ -201,7 +224,7 @@ with tab_prov:
                            yaxis=dict(title=None, color=INK))
         show(rank)
     st.markdown("**Per provinsi per tahun**")
-    st.dataframe(d.province_by_year(df), width="stretch", height=320)
+    st.dataframe(d.province_by_year(df).style.format(thousands="."), width="stretch", height=320)
     st.caption("Peta memakai 34 provinsi (batas 2017). Sejak 2022 Indonesia punya 38 provinsi; gempa di empat "
                "provinsi baru Papua masih tercatat sebagai Papua atau Papua Barat.")
 
@@ -237,9 +260,11 @@ with tab_list:
     st.markdown("**50 gempa terakhir** (sesuai filter). Di berita, angka magnitudo biasa disebut 'SR'.")
     st.dataframe(d.latest_table(df), width="stretch", hide_index=True, height=520)
 
-with tab_health:
-    info = build_info()
-    st.markdown("**Apakah datanya bisa dipercaya?** Bagian ini memantau pipeline yang mengisi dashboard.")
+
+@st.fragment(run_every="60s")
+def health_panel():
+    """Re-checked every minute, like the card at the top."""
+    status, info = health(), snap["build"]
     parts = {"bmkg": ("Snapshot BMKG", "setiap 10 menit"), "usgs": ("Pemeriksaan USGS", "setiap jam"),
              "published": ("Publikasi data teruji", "setiap jam, setelah semua tes lolos")}
     h1, h2, h3 = st.columns(3)
@@ -249,10 +274,15 @@ with tab_health:
         when = d.wib_time(status[part]) if status[part] else "belum pernah"
         col.caption(f"Terakhir: {when} ({d.ago(status[part])}). Jadwal: {schedule}.")
     if info:
-        st.success(f"Build terakhir yang dipublikasikan: {info['models']} model dibangun, "
+        st.success(f"Data yang tampil berasal dari build dbt ini: {info['models']} model dibangun, "
                    f"{info['tests_passed']} tes kualitas lolos"
                    + (f", {info['tests_warned']} peringatan" if info["tests_warned"] else "")
                    + f" (dbt {info['dbt_version']}, {d.wib_time(info['published_at'])}).", icon="✅")
+
+
+with tab_health:
+    st.markdown("**Apakah datanya bisa dipercaya?** Bagian ini memantau pipeline yang mengisi dashboard.")
+    health_panel()
     st.markdown(
         "**Batasan data yang perlu diketahui**\n"
         "- Riwayat BMKG baru dikumpulkan sejak Desember 2026; sebelum itu hanya data USGS.\n"
@@ -266,6 +296,7 @@ st.divider()
 st.caption(
     "Data: USGS Earthquake Hazards Program (FDSN) dan BMKG (Data Terbuka BMKG). "
     "Peta: geoBoundaries (© kontributor OpenStreetMap, ODbL), Natural Earth, latar peta © CARTO. "
-    f"Data di dashboard ini lolos semua tes kualitas; terakhir dipublikasikan {d.ago(status['published'])}. "
+    f"Data di dashboard ini lolos semua tes kualitas; versi yang tampil dipublikasikan "
+    f"{d.wib_time(snap['build']['published_at']) if snap['build'] else '–'}. "
     f"Halaman dibuka {d.wib_time(datetime.now(UTC))}."
 )

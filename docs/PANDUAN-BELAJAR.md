@@ -684,9 +684,19 @@ Kalau dashboard membaca langsung tabel `analytics_marts`, ada dua masalah:
 1. Saat `dbt build` berjalan, tabel sedang dibangun ulang, sehingga pembaca bisa melihat setengah data lama dan setengah data baru.
 2. Kalau ada tes yang **gagal**, model sebelumnya sudah terlanjur diganti. Data yang salah langsung tampil.
 
-Solusinya: schema **`published`** (`src/quake/__main__.py:137`). Setelah `dbt build` **lolos semua tes**, `quake transform` menyalin keempat tabel marts ke `published` dalam **satu transaksi**. Kalau build gagal, langkah ini tidak dijalankan (`src/quake/__main__.py:211`), dan dashboard tetap menampilkan data terakhir yang lolos. Pembaca selalu melihat set lama **atau** set baru, tidak pernah campuran, karena di PostgreSQL perintah `create table` / `drop table` juga ikut transaksi.
+Solusinya: schema **`published`** (`src/quake/__main__.py:162`). Setelah `dbt build` **lolos semua tes**, `quake transform` menyalin keempat tabel marts ke `published` dalam **satu transaksi**. Kalau build gagal, langkah ini tidak dijalankan (`src/quake/__main__.py:237`), dan dashboard tetap menampilkan data terakhir yang lolos. Pembaca selalu melihat set lama **atau** set baru, tidak pernah campuran, karena di PostgreSQL perintah `create table` / `drop table` juga ikut transaksi.
 
-Di perusahaan pola ini disebut **write-audit-publish (WAP)**: tulis ke tempat tersembunyi, periksa, baru terbitkan. Ikut disimpan `published.build_info`: kapan diterbitkan, versi dbt, jumlah model, dan jumlah tes yang lolos, diambil dari file `run_results.json` milik dbt. Isinya ditampilkan di tab "Kesehatan data".
+Di perusahaan pola ini disebut **write-audit-publish (WAP)**: tulis ke tempat tersembunyi, periksa, baru terbitkan.
+
+Kode keluar 0 saja **belum cukup** sebagai bukti. Review menemukan dua celah, dan keduanya sudah ditutup (`checked_results`, `src/quake/__main__.py:142`):
+- **Build yang tidak lengkap.** Build yang tesnya dikecualikan (misalnya lewat `DBT_EXCLUDE_RESOURCE_TYPES=test`) juga keluar dengan 0. Karena itu setiap model, seed, dan tes di `manifest.json` harus punya hasil di `run_results.json`, dan tidak boleh ada yang gagal atau dilewati.
+- **File hasil dari perintah lain.** `run_results.json` di `transform/target` ditimpa oleh perintah dbt apa pun, termasuk `dbt compile` yang dijalankan manual. Ini benar-benar terjadi saat membuat query analisis: file itu berisi hasil `compile`, bukan `build`. Sekarang setiap build menulis hasilnya ke **folder sementara miliknya sendiri** (`--target-path`), dan folder itu dihapus setelah publikasi.
+
+Tes berstatus **peringatan** (`warn_*.sql`) memang boleh terbit. Tes itu menandai kasus yang perlu dilihat manusia, bukan data yang salah, dan jumlahnya ditampilkan di dashboard.
+
+Ikut disimpan `published.build_info`: kapan diterbitkan, versi dbt, jumlah model, dan jumlah tes yang lolos. Isinya ditampilkan di tab "Kesehatan data".
+
+Sisi pembaca juga harus konsisten. Dashboard membaca fakta, peta provinsi, dan `build_info` sebagai **satu paket** (`load_snapshot`, `src/quake/dashboard.py:60`). Kalau publikasi baru masuk di tengah pembacaan, waktu terbit sebelum dan sesudahnya berbeda, lalu paketnya dibaca ulang. Jadi fakta baru tidak pernah tampil di atas peta lama.
 
 ### Konsep 2: Logika dipisah dari tampilan
 
@@ -696,19 +706,23 @@ Ini bukan khusus dashboard: memisahkan **logika** dari **lapisan tampilan atau I
 
 ### Konsep 3: Cache dan TTL
 
-Setiap klik di Streamlit menjalankan ulang seluruh file `app.py` dari atas. Tanpa cache, setiap klik berarti query 24 ribu baris ke database. `@st.cache_data(ttl=300)` (`dashboard/app.py:30`) menyimpan hasil query selama 300 detik (*TTL*, *time to live*). Setelah itu query dijalankan lagi, sehingga data baru dari Airflow muncul paling lambat 5 menit kemudian.
+Setiap klik di Streamlit menjalankan ulang seluruh file `app.py` dari atas. Tanpa cache, setiap klik berarti query 24 ribu baris ke database. `@st.cache_data(ttl=300)` (`dashboard/app.py:34`) menyimpan hasil query selama 300 detik (*TTL*, *time to live*). Setelah itu query dijalankan lagi, sehingga data baru dari Airflow muncul paling lambat 5 menit kemudian.
 
-TTL-nya berbeda per data: peta provinsi 1 jam (hampir tidak pernah berubah), data gempa 5 menit, status kesehatan 1 menit (harus cepat memberi tahu kalau ada masalah). Hasilnya: buka pertama 3,7 detik, buka berikutnya 2,0 detik.
+TTL-nya berbeda per data: paket data terbit (gempa, peta provinsi, info build) 5 menit, status kesehatan 1 menit (harus cepat memberi tahu kalau ada masalah). Hasilnya: buka pertama 3,7 detik, buka berikutnya 2,0 detik.
+
+Cache saja tidak cukup untuk halaman yang **dibiarkan terbuka**. TTL hanya berlaku saat halaman dijalankan ulang, dan tanpa klik tidak ada yang menjalankannya. Karena itu kartu status dan tab Kesehatan data dibungkus `@st.fragment(run_every="60s")` (`dashboard/app.py:93`): hanya bagian itu yang dijalankan ulang setiap menit, sehingga status berubah menjadi kuning atau merah walaupun tidak ada yang menyentuh halaman.
 
 ### Konsep 4: Kesegaran data (*data freshness*)
 
-Pipeline yang **diam-diam berhenti** lebih berbahaya daripada yang gagal dengan error: dashboard tetap terlihat normal, padahal datanya sudah basi. Karena itu dashboard memeriksa tiga waktu (`src/quake/dashboard.py:214`):
+Pipeline yang **diam-diam berhenti** lebih berbahaya daripada yang gagal dengan error: dashboard tetap terlihat normal, padahal datanya sudah basi. Karena itu dashboard memeriksa tiga waktu (`src/quake/dashboard.py:243`):
 
 | Bagian | Diambil dari | 🟡 Terlambat setelah | 🔴 Berhenti setelah |
 |---|---|---|---|
-| BMKG | waktu terakhir snapshot dimuat | 30 menit | 2 jam |
+| BMKG | snapshot live terakhir yang berhasil, dihitung dari **feed terburuk** di antara tiga feed | 30 menit | 2 jam |
 | USGS | checkpoint USGS | 2 jam | 6 jam |
 | Data terbit | waktu `published` terakhir diisi | 2 jam | 6 jam |
+
+Untuk BMKG, setiap feed mencatat "detak jantung" sendiri (`bmkg_<feed>_snapshot` di `raw.ingest_state`, `src/quake/__main__.py:249`), hanya saat diambil dan dimuat **langsung dari BMKG**. Versi pertama memakai waktu muat terbaru dari tabel BMKG, dan review menemukan dua celahnya: satu feed yang berhasil sudah cukup untuk membuat status hijau walaupun dua feed lain terus gagal, dan `quake reload` (memuat ulang file lama) juga ikut memperbarui waktu itu.
 
 Batasnya diturunkan dari jadwal Airflow: BMKG jalan tiap 10 menit, jadi 30 menit berarti sudah 3 run terlewat. Kartu "Data terakhir masuk" di lapisan atas memakai status **terburuk** dari ketiganya: satu bagian bermasalah sudah cukup untuk memberi peringatan. Status selalu berupa ikon **dan** tulisan, tidak hanya warna, supaya terbaca oleh orang buta warna.
 
@@ -731,9 +745,9 @@ Layanan `dashboard` di `docker-compose.yml` memakai beberapa pembatas:
 - folder proyek di-mount **read-only** (`.:/opt/project:ro`, `docker-compose.yml:72`): dashboard hanya perlu membaca kode;
 - port hanya dibuka untuk laptop sendiri (`127.0.0.1:8501`), tidak untuk jaringan Wi-Fi;
 - berjalan sebagai pengguna `nobody`, bukan root (`dashboard/Dockerfile`);
-- image-nya hanya berisi Streamlit dan Plotly. Sebaliknya, image Airflow tidak berisi Streamlit (`uv sync --no-default-groups`). Setiap image hanya membawa yang dibutuhkan.
+- image-nya berisi dependency inti proyek (termasuk dbt, karena dicatat sebagai dependency utama) ditambah Streamlit dan Plotly. Sebaliknya, image Airflow tidak berisi Streamlit (`uv sync --no-default-groups`).
 
-*Healthcheck* memanggil `/_stcore/health` milik Streamlit, sehingga `docker compose ps` menunjukkan apakah dashboard benar-benar siap, bukan sekadar prosesnya hidup.
+*Healthcheck* memanggil `/_stcore/health` milik Streamlit, sehingga `docker compose ps` menunjukkan apakah server Streamlit sudah siap, bukan sekadar prosesnya hidup. Healthcheck ini **tidak** memeriksa apakah datanya sudah ada. Pada instalasi baru, dashboard sudah bisa dibuka sebelum publikasi pertama selesai. Karena itu halaman menampilkan "Data pertama sedang disiapkan…" dan memeriksa lagi setiap 30 detik (`dashboard/app.py:53`), bukan menampilkan error.
 
 ### Konsep 7: Query analisis di dbt (`analyses/`)
 
@@ -748,7 +762,7 @@ File di `transform/analyses/` adalah SQL biasa yang memakai `ref()`, tapi **tida
 2. **Simulasikan data basi.** Matikan DAG `quake_bmkg_snapshot` (*pause*) selama 40 menit, lalu buka tab Kesehatan data. Status BMKG menjadi apa? Hidupkan lagi sesudahnya.
 3. **Uji gerbang kualitas.** Baca `src/quake/__main__.py:206-216`. Kalau satu tes dbt gagal, apa yang terjadi pada schema `published`? Apa yang dilihat pengguna dashboard?
 4. **Tulis query analisis sendiri.** Buat `transform/analyses/deepest_quakes.sql`: 10 gempa terdalam beserta provinsinya. Kompilasi dengan `dbt compile`, lalu jalankan SQL hasilnya.
-5. **Pertanyaan pikir:** kenapa TTL cache status kesehatan (60 detik) lebih pendek daripada TTL data gempa (300 detik)?
+5. **Pertanyaan pikir:** kenapa TTL cache status kesehatan (60 detik) lebih pendek daripada TTL data gempa (300 detik)? Dan kenapa TTL saja tidak cukup untuk halaman yang dibiarkan terbuka?
 
 ### Pertanyaan wawancara (M4)
 

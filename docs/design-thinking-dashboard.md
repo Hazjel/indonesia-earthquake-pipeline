@@ -60,7 +60,7 @@ Semua ide dicatat dulu, lalu dinilai dengan prinsip di atas. N = nilai bagi peng
 |---|---|---|---|---|---|
 | 1 | Kartu angka di atas: total, M5+, terbesar, **data terakhir masuk** | Semua | T | R | ✅ Pilih: menjawab 4 pertanyaan sekaligus |
 | 2 | Peta titik gempa (ukuran = magnitudo, warna = kedalaman) | Semua | T | S | ✅ Pilih |
-| 3 | Daftar gempa terbaru dengan label "Magnitudo 5,4 (SR)" dan WIB | Rina, semua | T | R | ✅ Pilih, ditaruh di lapisan atas |
+| 3 | Daftar gempa terbaru dengan label "Magnitudo 5,4 (BMKG)" atau "(USGS, mb)" dan WIB | Rina, semua | T | R | ✅ Pilih, ditaruh di lapisan atas |
 | 4 | Grafik tren per bulan | Budi, Sari | T | R | ✅ Pilih |
 | 5 | Peta provinsi berwarna (choropleth) + peringkat | Budi, Rina | T | S | ✅ Pilih |
 | 6 | Tabel provinsi × tahun (lonjakan Lombok 2018 terlihat) | Budi | S | R | ✅ Pilih, di tab detail |
@@ -167,3 +167,20 @@ Pelajaran dari tahap ini: dua masalah terbesar (tema gelap dan urutan di HP) **t
 | Logika dashboard | ✅ 16 tes pytest | – | ✅ |
 
 Status 🔴 untuk data basi diuji lewat pytest (fungsi `freshness` dengan waktu buatan), bukan dengan membuat database benar-benar basi.
+
+#### Review Codex M4 (17 Des 2026)
+
+Review kode menemukan 8 masalah MAJOR yang tidak terlihat dari uji di atas, karena semuanya muncul hanya pada keadaan tertentu:
+
+| Masalah | Kapan terjadi | Perbaikan |
+|---|---|---|
+| Data bisa terbit walaupun tes tidak lengkap | Build dengan tes dikecualikan, atau `run_results.json` milik perintah dbt lain | Setiap model/seed/tes di manifest harus lolos; artefak build di folder sementara sendiri |
+| Fakta dan peta dari dua publikasi berbeda | Publikasi baru di tengah masa cache | Fakta, peta, dan info build dibaca dan di-cache sebagai satu paket |
+| Error saat instalasi baru | Dashboard dibuka sebelum publikasi pertama | Pesan "Data pertama sedang disiapkan", periksa ulang tiap 30 detik |
+| Status tetap hijau di halaman terbuka | Pipeline berhenti setelah halaman dibuka | Kartu status dan tab Kesehatan diperbarui sendiri tiap menit |
+| Status BMKG hijau padahal feed gagal | Satu feed sukses, dua gagal; atau `reload` | Detak jantung per feed, hanya dari snapshot live; status = feed terburuk |
+| "Semua" magnitudo membuang data | Magnitudo kosong atau negatif | "Semua" berarti tanpa filter magnitudo |
+| Halaman crash | Gempa USGS tanpa kedalaman | Kedalaman "tidak diketahui" (warna abu-abu) |
+| Animasi crash | Filter hanya berisi satu bulan | Sakelar animasi nonaktif kalau kurang dari dua bulan |
+
+Setiap perbaikan diberi tes pytest (100 tes lolos), dan perilaku halaman dicek dengan Streamlit AppTest: angka 23.916 / 2.453 / 7,8, filter "semua", sakelar animasi untuk satu dan dua bulan, serta pesan saat schema `published` belum ada dan saat database tidak bisa dihubungi.

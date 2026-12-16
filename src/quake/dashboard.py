@@ -12,7 +12,8 @@ import psycopg
 
 WIB = "Asia/Jakarta"
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
-DEPTH_ORDER = ["dangkal", "menengah", "dalam"]
+DEPTH_ORDER = ["dangkal", "menengah", "dalam", "tidak diketahui"]  # USGS sometimes publishes no depth
+BMKG_FEEDS = ("gempaterkini", "gempadirasakan", "autogempa")
 OUTSIDE_PROVINCES = "Di luar provinsi Indonesia"
 
 FACTS_SQL = """
@@ -56,22 +57,41 @@ def load_build_info(conn: psycopg.Connection) -> dict | None:
     return dict(zip([c.name for c in cur.description], row)) if row else None
 
 
+def load_snapshot(conn: psycopg.Connection) -> dict:
+    """Facts, province shapes and build info of one single publication.
+
+    `quake transform` replaces all published tables in one transaction. If that commit lands while we read,
+    build_info.published_at differs before and after, and we read again.
+    """
+    for _ in range(3):
+        before = load_build_info(conn)
+        snapshot = {"facts": load_facts(conn), "provinces": load_provinces(conn), "build": before}
+        if load_build_info(conn) == before:
+            return snapshot
+    raise RuntimeError("the data was republished during three reads in a row")
+
+
 def load_health(conn: psycopg.Connection) -> dict[str, datetime | None]:
-    """When each part of the pipeline last delivered: BMKG snapshot, USGS check, published marts."""
-    row = conn.execute("""
-        select (select max(last_loaded_at) from raw.bmkg_events),
-               (select value from raw.ingest_state where name = 'usgs_updated_after'),
-               (select value from raw.ingest_state where name = 'marts_published')
-    """).fetchone()
-    return {"bmkg": row[0], "usgs": row[1], "published": row[2]}
+    """When each part of the pipeline last delivered: BMKG snapshot, USGS check, published marts.
+
+    BMKG counts as its worst feed: each live snapshot (`quake bmkg`) records a heartbeat per feed that was
+    fetched and loaded. One feed that keeps failing is enough to show a warning; replaying files does not count.
+    """
+    rows = dict(conn.execute("select name, value from raw.ingest_state").fetchall())
+    feeds = [rows.get(f"bmkg_{feed}_snapshot") for feed in BMKG_FEEDS]
+    return {"bmkg": None if None in feeds else min(feeds), "usgs": rows.get("usgs_updated_after"),
+            "published": rows.get("marts_published")}
 
 
 # ------------------------------------------------------------------ filtering and numbers
 
-def filter_quakes(df: pd.DataFrame, start: date, end: date, min_magnitude: float,
+def filter_quakes(df: pd.DataFrame, start: date, end: date, min_magnitude: float | None,
                   regions: list[str] | None = None, source: str = "Semua") -> pd.DataFrame:
-    """regions: island groups (e.g. "Sulawesi") and/or OUTSIDE_PROVINCES; None or [] = all."""
-    keep = df["event_date_wib"].between(start, end) & (df["magnitude"] >= min_magnitude)
+    """min_magnitude None = no magnitude filter (also keeps unknown magnitudes);
+    regions: island groups (e.g. "Sulawesi") and/or OUTSIDE_PROVINCES; None or [] = all."""
+    keep = df["event_date_wib"].between(start, end)
+    if min_magnitude is not None:
+        keep &= df["magnitude"] >= min_magnitude
     if regions:
         region = df["region"].fillna(OUTSIDE_PROVINCES)
         keep &= region.isin(regions)
@@ -95,13 +115,15 @@ def kpis(df: pd.DataFrame) -> dict:
     }
 
 
-def monthly_counts(df: pd.DataFrame) -> pd.DataFrame:
-    """Quakes per month (WIB dates), with empty months included as 0 so gaps are visible."""
-    if df.empty:
-        return pd.DataFrame({"month": [], "count": [], "label": []})
+def monthly_counts(df: pd.DataFrame, start: date | None = None, end: date | None = None) -> pd.DataFrame:
+    """Quakes per month (WIB dates), with empty months included as 0 so gaps are visible.
+    start/end: the selected period, so empty months at its edges show as 0 too (default: the data's range)."""
     months = pd.to_datetime(df["event_date_wib"]).dt.to_period("M")
-    counts = months.value_counts().sort_index()
-    counts = counts.reindex(pd.period_range(counts.index.min(), counts.index.max(), freq="M"), fill_value=0)
+    first = pd.Period(start, "M") if start else (months.min() if len(months) else None)
+    last = pd.Period(end, "M") if end else (months.max() if len(months) else None)
+    if first is None or last is None:
+        return pd.DataFrame({"month": [], "count": [], "label": []})
+    counts = months.value_counts().reindex(pd.period_range(first, last, freq="M"), fill_value=0)
     out = pd.DataFrame({"month": counts.index.to_timestamp(), "count": counts.to_numpy()})
     out["label"] = [f"{MONTHS[m.month - 1]} {m.year}" for m in out["month"]]
     return out
@@ -157,7 +179,7 @@ def latest_table(df: pd.DataFrame, n: int = 50) -> pd.DataFrame:
         "Sumber": rows.apply(lambda r: "BMKG" if r["primary_source"] == "BMKG" else f"USGS ({r['magnitude_type']})",
                              axis=1),
         "Lokasi": rows.apply(location_label, axis=1),
-        "Kedalaman": rows["depth_km"].round().astype(int).astype(str) + " km",
+        "Kedalaman": rows["depth_km"].map(fmt_depth),
         "Dirasakan": rows.apply(felt_text, axis=1),
         "Potensi tsunami (BMKG)": rows["tsunami_potential"].fillna("–"),
     })
@@ -170,13 +192,20 @@ def fmt_int(n: int) -> str:
     return f"{n:,}".replace(",", ".")
 
 
-def fmt_mag(m: float) -> str:
-    """5.4 -> '5,4'"""
-    return f"{m:.1f}".replace(".", ",")
+def fmt_mag(m: float | None) -> str:
+    """5.4 -> '5,4'; unknown -> '–'"""
+    return "–" if pd.isna(m) else f"{m:.1f}".replace(".", ",")
+
+
+def fmt_depth(km: float | None) -> str:
+    """33.4 -> '33 km'; unknown -> 'tidak diketahui'"""
+    return "tidak diketahui" if pd.isna(km) else f"{round(km)} km"
 
 
 def magnitude_label(row) -> str:
     """'Magnitudo 5,4 (BMKG)' or 'Magnitudo 4,6 (USGS, mb)'. Never converted to 'SR' (see the guide)."""
+    if pd.isna(row["magnitude"]):
+        return "Magnitudo tidak diketahui"
     source = "BMKG" if row["primary_source"] == "BMKG" else f"USGS, {row['magnitude_type']}"
     return f"Magnitudo {fmt_mag(row['magnitude'])} ({source})"
 

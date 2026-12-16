@@ -56,7 +56,7 @@ def test_labels_never_say_sr_and_name_the_place_in_indonesian():
 def test_filters():
     df = quakes()
     all_time = (date(2016, 1, 1), date(2026, 12, 31))
-    assert len(d.filter_quakes(df, *all_time, 0)) == 5
+    assert len(d.filter_quakes(df, *all_time, None)) == 5
     assert set(d.filter_quakes(df, *all_time, 7)["earthquake_id"]) == {"b", "e"}
     assert set(d.filter_quakes(df, date(2018, 1, 1), date(2018, 12, 31), 0)["earthquake_id"]) == {"a", "b"}
     assert set(d.filter_quakes(df, *all_time, 0, ["Sulawesi"])["earthquake_id"]) == {"b"}
@@ -107,3 +107,29 @@ def test_felt_text_never_shows_none_or_nan():
     rows = pd.DataFrame({"felt_description": ["III Kab. Manggarai", None, float("nan"), "  "],
                          "has_felt_report": [True, True, False, False]})
     assert [d.felt_text(r) for _, r in rows.iterrows()] == ["III Kab. Manggarai", "ya", "–", "–"]
+
+
+def test_unknown_magnitude_and_depth_still_show():
+    df = quakes()
+    df.loc[0, "magnitude"] = float("nan")
+    df.loc[1, "magnitude"] = -0.2
+    all_time = (date(2016, 1, 1), date(2026, 12, 31))
+    assert len(d.filter_quakes(df, *all_time, None)) == 5  # "semua" keeps unknown and negative magnitudes
+    assert len(d.filter_quakes(df, *all_time, 5)) == 1
+    assert d.magnitude_label(df.loc[0]) == "Magnitudo tidak diketahui" and d.fmt_mag(float("nan")) == "–"
+    assert [d.fmt_depth(x) for x in (33.4, float("nan"), None)] == ["33 km", "tidak diketahui", "tidak diketahui"]
+
+
+def test_monthly_counts_cover_the_selected_period():
+    df = quakes()
+    monthly = d.monthly_counts(df[df["earthquake_id"] == "a"], date(2018, 6, 1), date(2018, 10, 31))
+    assert monthly["label"].tolist() == ["Jun 2018", "Jul 2018", "Agu 2018", "Sep 2018", "Okt 2018"]
+    assert monthly["count"].tolist() == [0, 0, 1, 0, 0]
+
+
+def test_snapshot_is_read_again_when_a_publish_lands_in_between(monkeypatch):
+    versions = iter(["v1", "v2", "v2", "v2"])  # v1 -> v2 during the first read, stable during the second
+    monkeypatch.setattr(d, "load_build_info", lambda conn: next(versions))
+    monkeypatch.setattr(d, "load_facts", lambda conn: "facts")
+    monkeypatch.setattr(d, "load_provinces", lambda conn: "shapes")
+    assert d.load_snapshot(None) == {"facts": "facts", "provinces": "shapes", "build": "v2"}

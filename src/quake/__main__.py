@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -108,7 +109,7 @@ def lock_warehouse(conn, max_wait: timedelta | None = None) -> bool:
     return False
 
 
-def run_dbt(conn, full_refresh: bool) -> int:
+def run_dbt(conn, full_refresh: bool, target: Path) -> int:
     """dbt build against the same database the lock was taken in.
 
     dbt's connection settings (transform/profiles.yml reads POSTGRES_*) are copied from the connection that
@@ -117,6 +118,8 @@ def run_dbt(conn, full_refresh: bool) -> int:
     two different databases.
     Limitation: dbt runs as a child process. Stopping the task normally (Airflow, Ctrl+C) stops both; killing
     only this wrapper with `kill -9` would release the lock while dbt keeps running.
+    target: a fresh directory for this build's artifacts, so run_results.json read afterwards can only come
+    from this build (not from a `dbt compile` someone ran by hand in transform/target).
     """
     dbt = shutil.which("dbt", path=str(Path(sys.executable).parent))  # dbt from this same virtualenv
     if dbt is None:
@@ -130,22 +133,44 @@ def run_dbt(conn, full_refresh: bool) -> int:
         "POSTGRES_PASSWORD": info.password or "",
         "POSTGRES_DB": info.dbname,
     }
-    command = [dbt, "build", "--profiles-dir", "."] + (["--full-refresh"] if full_refresh else [])
+    env.pop("DBT_TARGET_PATH", None)  # --target-path below decides
+    command = [dbt, "build", "--profiles-dir", ".", "--target-path", str(target)]
+    command += ["--full-refresh"] if full_refresh else []
     return subprocess.run(command, cwd=TRANSFORM_DIR, env=env).returncode
 
 
-def publish_marts(conn) -> None:
+def checked_results(target: Path) -> dict:
+    """run_results.json of the build in `target`, after checking that the build really covered the project.
+
+    The exit code alone is not enough: a build run with some resources excluded (e.g. DBT_EXCLUDE_RESOURCE_TYPES
+    =test) also exits 0. So every model, seed and test in the manifest must have a result, and none may have
+    failed or been skipped. Tests with severity `warn` are allowed by design: they flag cases for a human to
+    look at (see transform/tests/warn_*.sql) and the dashboard shows how many there were.
+    """
+    results = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    status = {r["unique_id"]: r["status"] for r in results["results"]}
+    expected = {uid for uid in manifest["nodes"] if uid.split(".")[0] in ("model", "seed", "test")}
+    missing = sorted(expected - status.keys())
+    bad = sorted(f"{uid} ({s})" for uid, s in status.items() if s not in ("success", "pass", "warn"))
+    if missing or bad:
+        raise SystemExit(f"not publishing: the build did not run or pass everything "
+                         f"(missing: {missing[:5]}, not passed: {bad[:5]}); the dashboard keeps the last data")
+    return results
+
+
+def publish_marts(conn, target: Path) -> None:
     """Copy the marts that just passed every dbt test into schema `published`, in one transaction.
 
     The dashboard reads only `published`. A build whose tests fail never reaches it, and readers see the
     old set or the new set, never a mix: PostgreSQL DDL is transactional, and a reader waits for the commit.
     """
+    results = checked_results(target)
     conn.execute("create schema if not exists published")
     for table in PUBLISHED_TABLES:  # fixed names, never user input
         conn.execute(f"drop table if exists published.{table}")
         conn.execute(f"create table published.{table} as select * from {MARTS_SCHEMA}.{table}")
     # What this build verified, for the dashboard's data-health tab (from dbt's own run_results.json).
-    results = json.loads((TRANSFORM_DIR / "target" / "run_results.json").read_text(encoding="utf-8"))
     kinds = [(r["unique_id"].split(".")[0], r["status"]) for r in results["results"]]
     conn.execute("drop table if exists published.build_info")
     conn.execute("""
@@ -207,11 +232,12 @@ def main(argv: list[str] | None = None) -> None:
         raw.ensure_schema(conn)
         conn.commit()
         if args.command == "transform":
-            code = run_dbt(conn, args.full_refresh)
-            if code:
-                raise SystemExit(f"dbt build failed (exit code {code}), see the log above; "
-                                 "the dashboard keeps showing the last data that passed every test")
-            publish_marts(conn)
+            with tempfile.TemporaryDirectory(prefix="quake-dbt-") as target:
+                code = run_dbt(conn, args.full_refresh, Path(target))
+                if code:
+                    raise SystemExit(f"dbt build failed (exit code {code}), see the log above; "
+                                     "the dashboard keeps showing the last data that passed every test")
+                publish_marts(conn, Path(target))
         elif args.command == "bmkg":
             for feed in bmkg.FEEDS:  # one broken feed must not stop the other two
                 try:
@@ -219,6 +245,9 @@ def main(argv: list[str] | None = None) -> None:
                 except httpx.HTTPError as exc:
                     log.error("bmkg %s: request failed: %s", feed, exc)
                     ok = False
+                if ok:  # data-health heartbeat per feed: live fetch + load only, never `reload`
+                    raw.set_state(conn, f"bmkg_{feed}_snapshot", datetime.now(UTC))
+                    conn.commit()
                 failed += not ok
         elif args.command == "usgs":
             name = CHECKPOINT_FULL if args.full else CHECKPOINT
