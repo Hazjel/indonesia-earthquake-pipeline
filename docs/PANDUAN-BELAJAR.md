@@ -156,6 +156,18 @@ Setelah backfill, kita tidak perlu mengambil ulang 10 tahun data setiap jam. Cuk
 
 Caranya pakai **checkpoint** (juga disebut *watermark*), yaitu penanda "sampai kapan data sudah aman kita punya". Checkpoint disimpan di tabel `raw.ingest_state` (`src/quake/raw.py:60`) dan dikirim ke USGS sebagai parameter `updatedafter`. USGS lalu hanya mengirim event yang baru atau yang direvisi.
 
+> **Penjelasan sederhana: seperti "terakhir dibaca" di WhatsApp.**
+> Saat membuka grup yang ramai, Anda tidak membaca ulang semua pesan sejak grup dibuat. WhatsApp ingat sampai mana Anda terakhir membaca, lalu menunjukkan "15 pesan belum dibaca". Setiap run, pipeline melakukan hal yang sama:
+> 1. baca catatan: "terakhir dicek 22.13";
+> 2. tanya USGS: "kirim yang baru atau berubah sejak 22.13 saja";
+> 3. kalau run sukses, perbarui catatan ke jam sekarang.
+>
+> Catatan **tetap maju walau USGS menjawab 0 gempa**, karena yang dicatat adalah "kapan terakhir mengecek", bukan "kapan terakhir ada data baru". Jangan tertukar dengan kolom `updated_utc` di setiap gempa: itu jam milik USGS, kapan USGS terakhir merevisi gempa tersebut.
+>
+> **Kenapa mundur 1 jam?** Seperti membaca buku: Anda berhenti di halaman 50, lalu besok mulai dari halaman 49 supaya tidak ada yang terlewat. Kalau checkpoint 23.30, pipeline bertanya "sejak 22.30". Data di rentang 1 jam itu memang terambil lagi, tapi **tidak jadi ganda** karena disimpan dengan upsert (Konsep 4). Mundur 1 jam mencegah data terlewat, dan upsert mencegah data ganda. Keduanya harus ada.
+>
+> Coba sendiri: jalankan `uv run quake usgs`, lalu `select * from raw.ingest_state;`, dan ulangi beberapa menit kemudian.
+
 Ada **dua mode**, dan masing-masing punya checkpoint sendiri (`src/quake/__main__.py:27`):
 
 | Perintah | Jadwal (M3) | Yang diperiksa |
@@ -266,4 +278,45 @@ Sumber memakai zona berbeda: USGS UTC, BMKG menampilkan WIB. Indonesia sendiri p
 **8. "Apa yang terjadi kalau sumber mengirim data rusak?"**
 Validasi pydantic menolaknya. File rusak dikarantina sebagai `.bad`, jadi tidak dimuat tapi tidak hilang. Feed lain tetap jalan. Di akhir, perintah keluar dengan kode error supaya orkestrator menandai run sebagai gagal. Prinsipnya: lebih baik gagal dengan jelas daripada diam-diam menyimpan data salah.
 
+**9. "Ceritakan bug yang pernah kamu temukan."** Pakai pola masalah → dampak → solusi → bukti:
+"Pipeline saya punya dua jadwal: per jam untuk data baru dan mingguan untuk memeriksa revisi data lama. Awalnya keduanya berbagi satu checkpoint. Jadwal per jam hanya mengecek gempa 30 hari terakhir, tapi terus memajukan checkpoint itu. Akibatnya, revisi gempa lama terlewat oleh jadwal mingguan, **tanpa error apa pun**. Bug ini ditemukan saat code review. Saya memberi tiap jadwal checkpoint sendiri yang hanya maju kalau run sukses, lalu membuat tes yang mensimulasikan run gagal di tengah dan diulang (`tests/test_cli.py`)."
+Pertanyaan lanjutan yang mungkin muncul:
+- "Kenapa tidak pakai `max(updated)` dari tabel?" Karena nilainya bisa maju walau sebagian data gagal masuk.
+- "Kalau run gagal?" Checkpoint tidak maju, run berikutnya mengulang, dan upsert mencegah data ganda.
+- "Kalau jam server beda?" Ada tumpang tindih 1 jam. Selisih lebih dari itu adalah keterbatasan yang sudah ditulis.
+
 *(Pertanyaan untuk M2–M5 akan ditambahkan setelah tahap itu selesai, sehingga totalnya 15–20.)*
+
+---
+
+## Masalah nyata yang dihadapi data engineer
+
+Delapan kelompok masalah yang paling sering muncul di perusahaan, dan contohnya di proyek ini. Bagian ini berguna untuk pertanyaan wawancara "masalah apa yang pernah kamu hadapi?".
+
+| # | Masalah | Contoh di perusahaan | Di proyek ini |
+|---|---|---|---|
+| 1 | Data ganda atau hilang | Pipeline diulang, transaksi tercatat dua kali | Idempotency, upsert, bug checkpoint (M1) |
+| 2 | Sumber berubah diam-diam (*schema drift*) | Kolom `price` diganti `amount`, dashboard kosong | Alamat BMKG me-redirect; validasi pydantic (M1) |
+| 3 | Data kotor | Tiga format tanggal, "Jakarta" vs "DKI Jakarta" | `"8.89 LS"`, `"10 km"`, gempa sama di beberapa feed (M1–M2) |
+| 4 | Data terlambat (*freshness*) | Job gagal sejak Jumat, baru ketahuan Senin | Kode error saat gagal (M1), cek kesegaran (M4) |
+| 5 | Waktu dan zona waktu | Transaksi 23.30 WIB masuk tanggal berikutnya | Semua waktu UTC, waktu tanpa zona ditolak (M1) |
+| 6 | Mencocokkan banyak sumber | Pelanggan sama, email vs nomor HP | Gempa sama di USGS dan BMKG tanpa ID bersama (M2) |
+| 7 | Volume dan batas sistem | Query 10 detik jadi 2 jam | Batas 20.000 event per query USGS (M1) |
+| 8 | Arti data dan komunikasi | "Pelanggan aktif" beda definisi antar-tim | "SR" vs magnitudo, flag `tsunami` USGS (M2, M4) |
+
+Ada satu masalah lagi yang sering paling berbahaya: **bug yang tidak menimbulkan error**. Program tetap jalan, tapi hasilnya diam-diam salah. Karena itu perusahaan memakai tes, code review, dan pemantauan.
+
+---
+
+## Memahami data gempa
+
+Data engineer harus paham **arti** datanya, bukan hanya memindahkannya. Angka per 16 Des 2026 dari `raw.usgs_events`:
+
+- **Waktu kejadian** (*origin time*): disimpan dalam UTC.
+- **Lokasi**: lintang, bujur, dan **kedalaman**. Gempa dangkal lebih merusak. Di data kita: 61,2% dangkal (< 70 km), 33,3% menengah (70–300 km), 5,6% dalam (≥ 300 km).
+- **Magnitudo dan jenisnya**: `mb` 22.415 gempa, `mww` (moment magnitude) 1.462, `ml` (tipe Richter) hanya 4. Jenis magnitudo yang berbeda adalah salah satu alasan angka BMKG dan USGS bisa berbeda.
+- **Magnitudo ≠ intensitas.** Magnitudo adalah kekuatan di sumber gempa (satu angka per gempa). Intensitas (skala MMI, I–XII) adalah seberapa kuat guncangan terasa di suatu tempat, contohnya BMKG `"III Kab. Manggarai"`.
+- **Flag `tsunami` USGS** (26 gempa) hanya menandai gempa besar di laut, **bukan** tanda tsunami benar-benar terjadi.
+- **Status** `reviewed`/`automatic` dan **`updated`** (kapan direvisi), serta ukuran mutu pengukuran seperti `nst` (jumlah stasiun) dan `gap`.
+
+**Keputusan tampilan magnitudo** (diputuskan bersama, dipakai di M4): angka **tidak dikonversi ke SR**. Yang disebut media sebagai "5,4 SR" adalah magnitudo BMKG itu sendiri. Dashboard menulis **"Magnitudo 5,4"** (koma desimal) dengan keterangan kecil "di berita biasa disebut SR". Angka utama memakai BMKG kalau gempanya tercatat di BMKG, dan USGS beserta jenisnya kalau tidak, misalnya "M 4,6 (USGS, mb)".
