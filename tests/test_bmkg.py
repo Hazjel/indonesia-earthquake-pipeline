@@ -5,22 +5,30 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from quake.bmkg import BmkgEvent, parse_coord, parse_feed, parse_km
+from quake.bmkg import BmkgEvent, parse_feed, parse_km, parse_lat, parse_lon
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [("3.00 LU", 3.0), ("8.89 LS", -8.89), ("126.81 BT", 126.81), ("10.50 BB", -10.5)],
-)
-def test_parse_coord(text, expected):
-    assert parse_coord(text) == expected
+def autogempa():
+    return json.loads((FIXTURES / "bmkg_autogempa.json").read_text(encoding="utf-8"))["Infogempa"]["gempa"]
 
 
-def test_parse_coord_rejects_unknown_hemisphere():
-    with pytest.raises(KeyError):
-        parse_coord("3.00 XX")
+@pytest.mark.parametrize(("text", "expected"), [("3.00 LU", 3.0), ("8.89 LS", -8.89)])
+def test_parse_lat(text, expected):
+    assert parse_lat(text) == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), [("126.81 BT", 126.81), ("10.50 BB", -10.5)])
+def test_parse_lon(text, expected):
+    assert parse_lon(text) == expected
+
+
+@pytest.mark.parametrize("text", ["3.00 XX", "8.33 BT", "-8.33 LS", "+3.00 LU"])
+def test_parse_lat_rejects_bad_input(text):
+    # unknown suffix, a longitude suffix on a latitude, or a sign on top of the hemisphere
+    with pytest.raises(ValueError):
+        parse_lat(text)
 
 
 def test_parse_km():
@@ -41,12 +49,17 @@ def test_parse_real_feeds(feed, count):
 
 
 def test_time_is_converted_to_utc():
-    item = json.loads((FIXTURES / "bmkg_autogempa.json").read_text(encoding="utf-8"))["Infogempa"]["gempa"]
-    event = BmkgEvent.model_validate({**item, "DateTime": "2026-12-16T07:47:27+07:00"})  # WIB
+    event = BmkgEvent.model_validate({**autogempa(), "DateTime": "2026-12-16T07:47:27+07:00"})  # WIB
     assert event.time_utc == datetime(2026, 12, 16, 0, 47, 27, tzinfo=UTC)
+    assert event.time_utc.utcoffset() == timedelta(0)  # same instant is not enough: it must be stored as UTC
 
 
 def test_time_without_timezone_is_rejected():
-    item = json.loads((FIXTURES / "bmkg_autogempa.json").read_text(encoding="utf-8"))["Infogempa"]["gempa"]
     with pytest.raises(ValidationError):
-        BmkgEvent.model_validate({**item, "DateTime": "2026-12-16T07:47:27"})
+        BmkgEvent.model_validate({**autogempa(), "DateTime": "2026-12-16T07:47:27"})
+
+
+@pytest.mark.parametrize(("field", "value"), [("Magnitude", "nan"), ("Kedalaman", "inf km"), ("Lintang", "8.33 BT")])
+def test_invalid_values_fail_validation(field, value):
+    with pytest.raises(ValidationError):
+        BmkgEvent.model_validate({**autogempa(), field: value})

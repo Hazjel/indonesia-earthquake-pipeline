@@ -8,7 +8,7 @@ from datetime import UTC
 from typing import Annotated, Any
 
 import httpx
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
 BASE_URL = "https://data.bmkg.go.id/DataMKG/TEWS/"
 FEEDS = {
@@ -18,11 +18,25 @@ FEEDS = {
 }
 
 
-def parse_coord(text: str) -> float:
-    """'3.00 LU' -> 3.0, '8.89 LS' -> -8.89, '126.81 BT' -> 126.81."""
-    value, hemisphere = text.split()
-    sign = {"LU": 1, "LS": -1, "BT": 1, "BB": -1}[hemisphere]  # unknown suffix -> KeyError -> fails validation
-    return sign * float(value)
+LATITUDE = {"LU": 1, "LS": -1}  # Lintang Utara / Lintang Selatan
+LONGITUDE = {"BT": 1, "BB": -1}  # Bujur Timur / Bujur Barat
+
+
+def _coord(text: str, hemispheres: dict[str, int]) -> float:
+    value, suffix = text.split()
+    if suffix not in hemispheres or value[0] in "+-":  # wrong axis ("8.33 BT" as latitude) or a sign twice
+        raise ValueError(f"unexpected coordinate {text!r}")
+    return hemispheres[suffix] * float(value)
+
+
+def parse_lat(text: str) -> float:
+    """'3.00 LU' -> 3.0, '8.89 LS' -> -8.89"""
+    return _coord(text, LATITUDE)
+
+
+def parse_lon(text: str) -> float:
+    """'126.81 BT' -> 126.81"""
+    return _coord(text, LONGITUDE)
 
 
 def parse_km(text: str) -> float:
@@ -33,17 +47,15 @@ def parse_km(text: str) -> float:
     return float(value)
 
 
-Coord = Annotated[float, BeforeValidator(parse_coord)]
-Km = Annotated[float, BeforeValidator(parse_km)]
-
-
 class BmkgEvent(BaseModel):
     """One quake as published by BMKG. Field aliases are BMKG's own (Indonesian) keys."""
 
+    model_config = ConfigDict(allow_inf_nan=False)
+
     time_utc: AwareDatetime = Field(alias="DateTime")
-    lat: Coord = Field(alias="Lintang", ge=-90, le=90)
-    lon: Coord = Field(alias="Bujur", ge=-180, le=180)
-    depth_km: Km = Field(alias="Kedalaman", ge=0)
+    lat: Annotated[float, BeforeValidator(parse_lat)] = Field(alias="Lintang", ge=-90, le=90)
+    lon: Annotated[float, BeforeValidator(parse_lon)] = Field(alias="Bujur", ge=-180, le=180)
+    depth_km: Annotated[float, BeforeValidator(parse_km)] = Field(alias="Kedalaman", ge=0)
     magnitude: float = Field(alias="Magnitude")  # BMKG sends it as a string, e.g. "5.4"
     region: str = Field(alias="Wilayah")
     felt: str | None = Field(None, alias="Dirasakan")  # MMI scale + places; only in gempadirasakan/autogempa

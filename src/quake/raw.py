@@ -1,6 +1,6 @@
 """Raw layer, in two steps:
 
-1. land():      write the API response byte-for-byte to data/raw/<source>/<date>/<name>_<hash>.json
+1. land():      write the API response byte-for-byte to data/raw/<source>/<date>/<HHMMSS>_<name>_<hash>.json
 2. load_file(): validate that file and upsert it into the `raw` schema in Postgres
 
 Loading always reads from a landed file, so the database can be rebuilt by replaying data/raw.
@@ -49,13 +49,22 @@ create table if not exists raw.bmkg_events (
     source_file     text not null,
     first_loaded_at timestamptz not null default now(),
     last_loaded_at  timestamptz not null default now(),
-    -- BMKG has no event id; within one feed, the origin time identifies a quake
+    -- BMKG has no event id; within one feed, the origin time (to the second) identifies a quake.
+    -- Two different quakes in the same second would collide; accepted, as it is not seen in practice.
     primary key (feed, event_time_utc)
+);
+
+-- Incremental checkpoints. Advanced only after a run finished completely.
+create table if not exists raw.ingest_state (
+    name            text primary key,
+    value           timestamptz not null,
+    set_at          timestamptz not null default now()
 );
 """
 
 # A revised USGS event replaces the stored row only if it is newer (`updated` went up).
 # Re-loading the same or an older file therefore changes nothing.
+# `returning (xmax = 0)` is true for a fresh insert and false for an update (a Postgres detail), used to count new rows.
 UPSERT_USGS = """
 insert into raw.usgs_events as t
     (event_id, event_time_utc, updated_utc, lat, lon, depth_km, magnitude, mag_type, place,
@@ -70,6 +79,7 @@ on conflict (event_id) do update set
     event_type = excluded.event_type, status = excluded.status, payload = excluded.payload,
     source_file = excluded.source_file, loaded_at = now()
 where t.updated_utc < excluded.updated_utc
+returning (xmax = 0) as inserted
 """
 
 UPSERT_BMKG = """
@@ -82,6 +92,7 @@ on conflict (feed, event_time_utc) do update set
     lat = excluded.lat, lon = excluded.lon, depth_km = excluded.depth_km,
     magnitude = excluded.magnitude, region = excluded.region, felt = excluded.felt,
     payload = excluded.payload, source_file = excluded.source_file, last_loaded_at = now()
+returning (xmax = 0) as inserted
 """
 
 
@@ -89,36 +100,60 @@ def ensure_schema(conn: psycopg.Connection) -> None:
     conn.execute(DDL)
 
 
+def get_state(conn: psycopg.Connection, name: str) -> datetime | None:
+    row = conn.execute("select value from raw.ingest_state where name = %s", [name]).fetchone()
+    return row[0] if row else None
+
+
+def set_state(conn: psycopg.Connection, name: str, value: datetime) -> None:
+    conn.execute(
+        "insert into raw.ingest_state (name, value) values (%s, %s) "
+        "on conflict (name) do update set value = excluded.value, set_at = now()",
+        [name, value],
+    )
+
+
 def land(data_dir: Path, source: str, name: str, body: bytes, now: datetime | None = None) -> Path:
-    """Save a response under its content hash. Identical content on the same day is written once."""
+    """Save a response as data/raw/<source>/<UTC date>/<HHMMSS>_<name>_<hash>.json.
+
+    - The time prefix keeps files in fetch order, so `reload` replays snapshots in the order they were taken.
+    - Identical content for the same source, name and UTC day is written once (the first file is reused).
+    - Written to a temp file first, then renamed: a crash never leaves a half-written .json behind.
+    """
+    now = now or datetime.now(UTC)
     digest = hashlib.sha256(body).hexdigest()[:12]
-    day = (now or datetime.now(UTC)).date().isoformat()
-    path = data_dir / source / day / f"{name}_{digest}.json"
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body)
+    day_dir = data_dir / source / now.date().isoformat()
+    existing = sorted(day_dir.glob(f"*_{name}_{digest}.json"))
+    if existing:
+        return existing[0]
+    day_dir.mkdir(parents=True, exist_ok=True)
+    path = day_dir / f"{now:%H%M%S}_{name}_{digest}.json"
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(body)
+    tmp.replace(path)
     return path
 
 
 def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
-    """Upsert one landed file. Returns (rows in file, rows new to the table). Does not commit."""
+    """Upsert one landed file. Returns (rows in file, rows inserted as new). Does not commit."""
     source = path.parent.parent.name
     doc = json.loads(path.read_bytes())
     if source == "usgs":
-        table, sql = "raw.usgs_events", UPSERT_USGS
+        sql = UPSERT_USGS
         rows = [{**e.model_dump(), "payload": Jsonb(item)} for e, item in usgs.parse(doc)]
     elif source == "bmkg":
-        table, sql = "raw.bmkg_events", UPSERT_BMKG
-        feed = path.name.rsplit("_", 1)[0]
+        sql = UPSERT_BMKG
+        feed = path.stem.split("_")[1]  # <HHMMSS>_<feed>_<hash>
         rows = [{**e.model_dump(), "feed": feed, "payload": Jsonb(item)} for e, item in bmkg.parse_feed(doc)]
     else:
         raise ValueError(f"unknown source directory: {path}")
     for row in rows:
         row["source_file"] = path.as_posix()
 
-    count = f"select count(*) from {table}"
-    before = conn.execute(count).fetchone()[0]
-    if rows:
-        conn.cursor().executemany(sql, rows)
-    after = conn.execute(count).fetchone()[0]
-    return len(rows), after - before
+    if not rows:
+        return 0, 0
+    cur = conn.cursor()
+    cur.executemany(sql, rows, returning=True)
+    # each statement returns one row (inserted = true/false), or none when the upsert's WHERE skipped it
+    inserted = sum(row[0] for _ in cur.results() for row in cur)
+    return len(rows), inserted

@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from pydantic import BaseModel
@@ -10,7 +10,9 @@ from pydantic import BaseModel
 URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 # Bounding box around Indonesia. Exact province assignment happens later with polygons (M2).
 AREA = {"minlatitude": -11, "maxlatitude": 6.5, "minlongitude": 94, "maxlongitude": 141.5}
-MIN_MAGNITUDE = 2.5
+# No magnitude filter on purpose: raw keeps every event in the area (checked 2026-12-16: this box has the same
+# count with and without minmagnitude=2.5), so a revision that lowers a magnitude still reaches us.
+# Filtering belongs in the transform step.
 PAUSE_SECONDS = 1.0  # be polite to a free public API
 
 
@@ -51,7 +53,10 @@ class UsgsEvent(BaseModel):
 
 
 def parse(doc: dict) -> list[tuple[UsgsEvent, dict]]:
-    return [(UsgsEvent.from_feature(f), f) for f in doc["features"]]
+    features = doc.get("features") if isinstance(doc, dict) else None
+    if not isinstance(features, list):  # [] is a valid empty result; anything else is a broken response
+        raise ValueError("USGS response has no 'features' list")
+    return [(UsgsEvent.from_feature(f), f) for f in features]
 
 
 def fetch(client: httpx.Client, start: datetime, end: datetime, updated_after: datetime | None = None) -> bytes:
@@ -59,7 +64,6 @@ def fetch(client: httpx.Client, start: datetime, end: datetime, updated_after: d
         "format": "geojson",
         "starttime": start.isoformat(),
         "endtime": end.isoformat(),
-        "minmagnitude": MIN_MAGNITUDE,
         "orderby": "time-asc",
         **AREA,
     }
@@ -98,6 +102,8 @@ def _fetch_split(fetch_window: Fetcher, s: datetime, e: datetime) -> Iterator[tu
     try:
         yield s, e, fetch_window(s, e)
     except TooManyEvents:
+        if e - s <= timedelta(seconds=1):
+            raise  # cannot split further; should never happen for this area
         mid = s + (e - s) / 2
         yield from _fetch_split(fetch_window, s, mid)
         yield from _fetch_split(fetch_window, mid, e)

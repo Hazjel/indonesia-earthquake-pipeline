@@ -2,6 +2,10 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
+import pytest
+
+from quake import usgs
 from quake.usgs import TooManyEvents, fetch_range, parse, windows
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -22,29 +26,61 @@ def test_windows_cover_range_without_gaps():
 
 
 def test_backfill_splits_windows_that_exceed_the_limit():
-    # Fake USGS: 23,905 events spread evenly over the range (the real 2016-now count), max 20,000 per query.
-    per_second = 23_905 / (END - START).total_seconds()
-    dense_year = (datetime(2018, 1, 1, tzinfo=UTC), datetime(2019, 1, 1, tzinfo=UTC))
+    # Fake USGS: 23,905 events spread evenly over the range (the real 2016-now count), max 20,000 per query,
+    # except 2018, which gets 70,000 events (a huge aftershock sequence) and must be split several times.
+    normal_rate = 23_905 / (END - START).total_seconds()
+    dense = (datetime(2018, 1, 1, tzinfo=UTC), datetime(2019, 1, 1, tzinfo=UTC))
+    dense_rate = 70_000 / (dense[1] - dense[0]).total_seconds()
+
+    def events(s, e):
+        inside = max(timedelta(0), min(e, dense[1]) - max(s, dense[0])).total_seconds()
+        return inside * dense_rate + ((e - s).total_seconds() - inside) * normal_rate
 
     def fake_fetch(s, e):
-        n = (e - s).total_seconds() * per_second
-        if (s, e) == dense_year:  # pretend one year had a huge aftershock sequence
-            n = 30_000
-        if n > 20_000:
+        if events(s, e) > 20_000:
             raise TooManyEvents
         return b"{}"
 
-    # One query for the whole range would fail...
-    try:
+    with pytest.raises(TooManyEvents):  # one query for the whole range fails...
         fake_fetch(START, END)
-        raise AssertionError("expected the full range to exceed the limit")
-    except TooManyEvents:
-        pass
-    # ...but the windowed backfill covers it, splitting the dense year in half.
-    spans = [(s, e) for s, e, _ in fetch_range(fake_fetch, START, END)]
+    spans = [(s, e) for s, e, _ in fetch_range(fake_fetch, START, END)]  # ...the windowed backfill does not
     assert_contiguous(spans, START, END)
-    assert dense_year not in spans
-    assert (dense_year[0], dense_year[0] + (dense_year[1] - dense_year[0]) / 2) in spans
+    assert all(events(s, e) <= 20_000 for s, e in spans)
+    assert len([s for s, _ in spans if dense[0] <= s < dense[1]]) == 4  # 70k -> 35k -> 17.5k: 4 quarters
+
+
+def test_bisection_stops_when_a_window_cannot_shrink():
+    def always_too_many(s, e):
+        raise TooManyEvents
+
+    with pytest.raises(TooManyEvents):  # not RecursionError
+        list(fetch_range(always_too_many, START, START + timedelta(days=1)))
+
+
+def test_fetch_detects_the_limit_and_sends_updatedafter(monkeypatch):
+    monkeypatch.setattr(usgs, "PAUSE_SECONDS", 0)
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.params)
+        if "updatedafter" in request.url.params:
+            return httpx.Response(200, content=b'{"features": []}')
+        return httpx.Response(400, text="Error 400: Bad Request\n\n23905 matching events exceeds search limit of 20000.")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(TooManyEvents):
+        usgs.fetch(client, START, END)
+    body = usgs.fetch(client, START, END, updated_after=datetime(2026, 12, 1, tzinfo=UTC))
+    assert body == b'{"features": []}'
+    assert seen[1]["updatedafter"] == "2026-12-01T00:00:00+00:00"
+    assert "minmagnitude" not in seen[0]  # raw keeps every magnitude; filtering is a transform step
+
+
+def test_other_http_errors_are_not_mistaken_for_the_limit(monkeypatch):
+    monkeypatch.setattr(usgs, "PAUSE_SECONDS", 0)
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(400, text="bad parameter")))
+    with pytest.raises(httpx.HTTPStatusError):
+        usgs.fetch(client, START, END)
 
 
 def test_parse_real_sample():
@@ -55,3 +91,13 @@ def test_parse_real_sample():
         assert event.time_utc.tzinfo == UTC
         assert event.event_id == feature["id"]
         assert event.updated_utc >= event.time_utc
+
+
+@pytest.mark.parametrize("doc", [{"features": {}}, {"features": ""}, {}, []])
+def test_parse_rejects_broken_envelope(doc):
+    with pytest.raises(ValueError):
+        parse(doc)
+
+
+def test_parse_accepts_empty_result():
+    assert parse({"features": []}) == []
