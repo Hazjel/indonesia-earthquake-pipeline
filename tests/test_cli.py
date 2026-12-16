@@ -5,6 +5,7 @@ fixture empties before and after every test (see conftest.py).
 """
 
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 
@@ -125,6 +126,21 @@ def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_ur
     assert seen["cwd"] == cli.TRANSFORM_DIR and (cli.TRANSFORM_DIR / "dbt_project.yml").exists()
     assert seen["lock_free"] is False  # no ingestion can change raw data while dbt reads it
     assert seen["env"]["POSTGRES_DB"] == "quake_test"  # dbt builds in the database that was locked
+    assert seen["env"]["POSTGRES_PORT"] == str(psycopg.connect(test_db_url).info.port)
+
+
+def test_transform_follows_the_lock_connection_even_when_the_url_names_no_port(db, test_db_url, monkeypatch):
+    # libpq fills a missing port from PGPORT; dbt must get that effective port, not a guessed default.
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    parts = conninfo_to_dict(test_db_url)
+    monkeypatch.setenv("PGPORT", str(parts.pop("port")))
+    monkeypatch.setattr(cli, "DATABASE_URL", make_conninfo(**parts))
+    seen = {}
+    monkeypatch.setattr(cli.subprocess, "run",
+                        lambda command, cwd, env: seen.update(env=env) or subprocess.CompletedProcess(command, 0))
+    cli.main(["transform"])
+    assert seen["env"]["POSTGRES_PORT"] == os.environ["PGPORT"]
 
     monkeypatch.setattr(cli.subprocess, "run", lambda command, cwd, env: subprocess.CompletedProcess(command, 2))
     with pytest.raises(SystemExit, match="dbt build failed"):
@@ -132,7 +148,7 @@ def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_ur
 
 
 def test_bmkg_skips_when_the_warehouse_stays_busy(db, test_db_url, monkeypatch):
-    monkeypatch.setattr(cli, "BMKG_LOCK_WAIT", timedelta(0))
+    monkeypatch.setattr(cli, "BMKG_LOCK_WAIT", timedelta(seconds=1))  # non-zero: the wait loop really runs
     monkeypatch.setattr(cli.bmkg, "fetch", lambda *a: pytest.fail("must not call BMKG while waiting for the lock"))
     with psycopg.connect(test_db_url) as busy:  # e.g. a long full rebuild holds the lock
         cli.lock_warehouse(busy)

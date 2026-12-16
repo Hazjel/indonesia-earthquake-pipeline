@@ -571,10 +571,10 @@ Format `* * * * *` disebut **cron**: menit, jam, tanggal, bulan, hari dalam ming
 
 ### Konsep 4: Kalau ada yang gagal
 
-- Perintah `quake` keluar dengan **kode error** kalau gagal (M1, Konsep 9). Airflow membaca kode itu: kode 0 berarti hijau (sukses), selain itu merah (gagal).
+- Perintah `quake` keluar dengan **kode error** kalau gagal (M1, Konsep 9). Airflow membaca kode itu: kode 0 berarti hijau (sukses), kode 99 berarti *skipped* (lihat di bawah), dan kode lain berarti merah (gagal).
 - **`retries`** dan **`retry_delay`**: gangguan jaringan sesaat biasanya hilang sendiri, jadi task dicoba ulang dulu sebelum dinyatakan gagal. Umumnya 2 kali dengan jeda 5 menit, kecuali BMKG: 1 kali dengan jeda 2 menit, karena run berikutnya toh datang 10 menit lagi.
 - **Kode 99 = "lewati kali ini", bukan gagal.** BashOperator membaca kode 99 sebagai **skipped** (abu-abu/merah muda), dan `dbt_build` sesudahnya ikut ter-skip. Ada dua situasi:
-  - **Belum di-setup.** Sebelum DAG setup selesai, belum ada checkpoint USGS, jadi `quake usgs` keluar dengan kode 99. DAG reguler menunggu setup tanpa menghasilkan run merah. Kalau **setup gagal**, run setup itu sendiri merah di web UI, dan run per jam akan terus skip sampai setup di-trigger ulang dan sukses. Jadi pantau dulu DAG `quake_setup` setelah start pertama.
+  - **Belum ada checkpoint USGS.** Checkpoint baru ada setelah backfill penuh di DAG setup. Sebelum itu `quake usgs` keluar dengan kode 99, jadi DAG reguler menunggu tanpa menghasilkan run merah. Kalau **setup gagal sebelum backfill selesai**, run setup itu sendiri merah di web UI, dan run USGS terus skip sampai setup di-trigger ulang dan sukses. Kalau setup gagal **sesudah** backfill (misalnya di `dbt_build`), checkpoint sudah ada, jadi run per jam berjalan normal dan `dbt build`-nya ikut membangun tabel. Jadi pantau dulu DAG `quake_setup` setelah start pertama.
   - **Warehouse sibuk terlalu lama.** Snapshot BMKG menunggu kunci paling lama 5 menit, lalu skip. Snapshot berikutnya datang 10 menit lagi, jadi tidak ada task yang macet sampai timeout.
 - **`execution_timeout`**: task yang macet dihentikan, tidak dibiarkan menggantung selamanya.
 - Semua log task bisa dibaca di web UI. Run yang gagal **terlihat merah**, tidak hilang diam-diam.
@@ -589,7 +589,7 @@ Beberapa langkah tidak boleh berjalan bersamaan. Kalau backfill USGS menulis dat
 
 **Solusinya: satu kunci di database** (`pg_advisory_lock`, `src/quake/__main__.py`). **Setiap** perintah `quake` (bmkg, usgs, backfill, boundaries, reload, transform) memegang kunci yang sama selama berjalan. Siapa pun yang datang belakangan **menunggu**, dan di log tertulis "another pipeline step is using the warehouse; waiting". Karena kuncinya ada di database, aturannya berlaku untuk Airflow **dan** untuk perintah manual. Kunci dilepas otomatis saat koneksi ditutup, termasuk kalau program crash.
 
-Inilah alasan dbt sekarang dijalankan lewat `quake transform`, bukan `dbt build` langsung: supaya dbt juga ikut memegang kunci. `quake transform` juga memberi dbt alamat database yang **sama** dengan yang dikunci (diturunkan dari `DATABASE_URL`), sehingga tidak mungkin mengunci database A tapi membangun di database B.
+Inilah alasan dbt sekarang dijalankan lewat `quake transform`, bukan `dbt build` langsung: supaya dbt juga ikut memegang kunci. `quake transform` juga memberi dbt alamat database yang **sama** dengan koneksi yang memegang kunci. Alamat itu diambil dari koneksinya yang benar-benar tersambung (`conn.info`), bukan dari teks URL. Jadi kalau `DATABASE_URL` tidak menyebut port dan PostgreSQL memakai `PGPORT`, dbt tetap mendapat port yang sama. Review sempat menemukan celah persis di situ.
 
 Keterbatasannya: kunci ini bersifat **kooperatif**. Hanya program yang ikut aturan (`quake ...`) yang menunggu, sedangkan `dbt build` langsung atau query SQL manual tidak ikut antre. Selain itu, dbt berjalan sebagai proses anak. Menghentikan task secara normal (dari Airflow, atau Ctrl+C) mematikan keduanya, tapi mematikan *hanya* pembungkusnya dengan `kill -9` akan melepas kunci sementara dbt masih berjalan. Pelajarannya, aturan "jangan bersamaan" harus dipasang **di tempat yang dilewati semua orang** (di sini: database), bukan di salah satu alat saja.
 
@@ -601,7 +601,7 @@ Kode `quake` sendiri tidak dipasang ke image. Seluruh proyek **di-mount** di `/o
 
 Di Linux, container perlu menulis ke folder proyek (`data/raw`, `transform/target`) dengan ID pengguna yang sama seperti pemilik folder. Karena itu sekali saja **tambahkan** baris `AIRFLOW_UID=<hasil perintah id -u>` ke file `.env`. Tambahkan, jangan menimpa file, karena `.env` bisa berisi pengaturan lain. Docker Desktop di Windows/macOS tidak membutuhkannya.
 
-Semua layanan memakai `restart: unless-stopped`: setelah Docker di-restart, semuanya hidup lagi sendiri, tapi tetap mati kalau Anda sengaja menghentikannya dengan `docker compose stop`.
+Semua layanan yang berjalan terus memakai `restart: unless-stopped`: setelah Docker di-restart, semuanya hidup lagi sendiri, tapi tetap mati kalau Anda sengaja menghentikannya dengan `docker compose stop`. Pengecualiannya `airflow-init` (`restart: "no"`), karena ia hanya pekerjaan sekali jalan. Ini sudah teruji: Docker Desktop sempat mati, dan setelah dinyalakan lagi semua layanan hidup sendiri serta run berikutnya sukses.
 
 ### Konsep 7: Model incremental di dbt
 

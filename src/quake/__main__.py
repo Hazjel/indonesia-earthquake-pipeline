@@ -24,7 +24,6 @@ from pathlib import Path
 
 import httpx
 import psycopg
-from psycopg.conninfo import conninfo_to_dict
 
 from quake import bmkg, boundaries, raw, usgs
 
@@ -98,32 +97,34 @@ def lock_warehouse(conn, max_wait: timedelta | None = None) -> bool:
         conn.execute("select pg_advisory_lock(%s)", [WAREHOUSE_LOCK])
         return True
     deadline = time.monotonic() + max_wait.total_seconds()
-    while time.monotonic() < deadline:
-        time.sleep(5)
+    while (left := deadline - time.monotonic()) > 0:
+        time.sleep(min(5, left))
         if try_lock():
             return True
     return False
 
 
-def run_dbt(full_refresh: bool) -> int:
+def run_dbt(conn, full_refresh: bool) -> int:
     """dbt build against the same database the lock was taken in.
 
-    The connection settings for dbt (transform/profiles.yml reads POSTGRES_*) are derived from DATABASE_URL,
-    so the lock and the build can never point at two different databases.
+    dbt's connection settings (transform/profiles.yml reads POSTGRES_*) are copied from the connection that
+    holds the lock, as it was actually made (conn.info): host, port, user and database after libpq applied
+    every default (e.g. PGPORT when DATABASE_URL names no port). So the lock and the build cannot point at
+    two different databases.
     Limitation: dbt runs as a child process. Stopping the task normally (Airflow, Ctrl+C) stops both; killing
     only this wrapper with `kill -9` would release the lock while dbt keeps running.
     """
     dbt = shutil.which("dbt", path=str(Path(sys.executable).parent))  # dbt from this same virtualenv
     if dbt is None:
         raise SystemExit(f"dbt not found next to {sys.executable}; install the project with `uv sync`")
-    target = conninfo_to_dict(DATABASE_URL)
+    info = conn.info
     env = {
         **os.environ,
-        "POSTGRES_HOST": target.get("host", "localhost"),
-        "POSTGRES_PORT": str(target.get("port", 5432)),
-        "POSTGRES_USER": target.get("user", ""),
-        "POSTGRES_PASSWORD": target.get("password", ""),
-        "POSTGRES_DB": target.get("dbname", ""),
+        "POSTGRES_HOST": info.host,
+        "POSTGRES_PORT": str(info.port),
+        "POSTGRES_USER": info.user,
+        "POSTGRES_PASSWORD": info.password or "",
+        "POSTGRES_DB": info.dbname,
     }
     command = [dbt, "build", "--profiles-dir", "."] + (["--full-refresh"] if full_refresh else [])
     return subprocess.run(command, cwd=TRANSFORM_DIR, env=env).returncode
@@ -177,7 +178,7 @@ def main(argv: list[str] | None = None) -> None:
         raw.ensure_schema(conn)
         conn.commit()
         if args.command == "transform":
-            code = run_dbt(args.full_refresh)
+            code = run_dbt(conn, args.full_refresh)
             if code:
                 raise SystemExit(f"dbt build failed (exit code {code}), see the log above")
         elif args.command == "bmkg":
