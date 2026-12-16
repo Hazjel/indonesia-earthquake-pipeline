@@ -31,6 +31,8 @@ def test_db_url():
     try:
         admin = psycopg.connect(make_conninfo(TEST_DATABASE_URL, dbname="postgres"), autocommit=True, connect_timeout=3)
     except psycopg.OperationalError:
+        if os.environ.get("CI"):  # set by GitHub Actions: a missing database must fail the job, not skip tests
+            pytest.exit("Postgres not reachable in CI", returncode=3)
         pytest.skip("Postgres not reachable; run `docker compose up -d db`")
     with admin:
         if not admin.execute("select 1 from pg_database where datname = %s", [TEST_DB_NAME]).fetchone():

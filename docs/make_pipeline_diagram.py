@@ -103,7 +103,7 @@ ax.add_patch(Circle((8, 74), 3, fc="white", ec=c, lw=2))  # clock = schedule
 ax.plot([8, 8], [74, 76.2], color=c, lw=2)
 ax.plot([8, 9.7], [74, 74], color=c, lw=2)
 text(13, 75.6, "Apache Airflow  (orchestration)", size=14, color=c, weight="bold", ha="left")
-text(13, 72.1, "runs every step on a schedule: BMKG every 10–15 min, USGS every hour · retries · logs · alerts",
+text(13, 72.1, "runs every step on a schedule: BMKG every 10 min, USGS hourly + weekly full check · retries · logs",
      size=11, ha="left")
 tag(170, 74, BUILT["airflow"])
 
@@ -149,7 +149,7 @@ arrow(104.5, 33, 111.5, 33, c_t, lw=2.2)
 arrow(126.5, 33, 133.5, 33, c_t, lw=2.2)
 text(97, 21.3, "data as received", size=10, color="#555")
 text(119, 21, "clean + province\n+ match sources", size=10, color="#555")
-text(141, 21, "star schema\nfor analysis", size=10, color="#555")
+text(141, 21, "star schema;\npublished if tests pass", size=10, color="#555")
 text(97, 16, "23,906 USGS rows\n31 BMKG rows", size=9, color=ORANGE, weight="bold")
 text(141, 16, "23,916 earthquakes\n68 dbt tests pass", size=9, color=c_t, weight="bold")
 tag(130, 64.5, BUILT["transform"])
@@ -161,7 +161,7 @@ c = col(RED, BUILT["serve"])
 arrow(152, 36, 159, 36, c)
 monitor(168.5, 38, c)
 text(168.5, 28.5, "Dashboard", size=12.5, weight="bold")
-text(168.5, 25.5, "Streamlit: map, trends", size=10, color="#555")
+text(168.5, 24.5, "Streamlit: map, trends,\ndata freshness status", size=10, color="#555")
 tag(168.5, 64.5, BUILT["serve"])
 text(168.5, 61, "SERVE", size=17, color=c, weight="bold")
 

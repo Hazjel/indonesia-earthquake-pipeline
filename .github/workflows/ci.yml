@@ -48,15 +48,14 @@ jobs:
         run: |
           uv run python tests/fixtures/ci/land_samples.py "$QUAKE_DATA_DIR"
           uv run quake reload
+          uv run python tests/fixtures/ci/check_counts.py raw
 
       - name: Loading again adds no duplicate rows
         run: |
-          count() { uv run python -c "import os, psycopg; c = psycopg.connect(os.environ['DATABASE_URL']); print(c.execute('select (select count(*) from raw.usgs_events) + (select count(*) from raw.bmkg_events)').fetchone()[0])"; }
-          before=$(count)
           uv run quake reload
-          after=$(count)
-          echo "raw rows: $before before, $after after a second load"
-          test "$before" = "$after"
+          uv run python tests/fixtures/ci/check_counts.py raw
 
       - name: dbt build (models and data tests) and publish
-        run: uv run quake transform
+        run: |
+          uv run quake transform
+          uv run python tests/fixtures/ci/check_counts.py published

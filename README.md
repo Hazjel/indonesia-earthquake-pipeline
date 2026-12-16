@@ -46,7 +46,7 @@ flowchart LR
         RAW[("raw<br/>upserts")]
         STG[("staging / intermediate<br/>clean, match, locate")]
         MART[("marts<br/>star schema")]
-        PUB[("published<br/>only after every test passes")]
+        PUB[("published<br/>only after all blocking tests pass")]
     end
 
     DASH[Streamlit dashboard]
@@ -59,18 +59,19 @@ flowchart LR
 ```
 
 1. **Extract.** `quake bmkg|usgs|backfill|boundaries` fetches the sources (rate-limited) and validates every record with pydantic: coordinates like `8.89 LS`, UTC timestamps, no NaN. The raw response is saved unchanged to a landing zone first (`data/raw/<source>/<date>/<time>_<name>_<hash>.json`), so any load can be replayed with `quake reload`.
-2. **Load.** Records are upserted into the `raw` schema. Loading the same file twice changes nothing; a revised USGS event replaces the old version only when it is newer. A file that fails validation is quarantined as `*.json.bad` and the run is marked failed.
+2. **Load.** Records are upserted into the `raw` schema. Loading the same file again adds no rows (it only refreshes load timestamps); a revised USGS event replaces the old version only when it is newer. During a live fetch, a response that fails validation is quarantined as `*.json.bad` and the run is marked failed; `quake reload` reports bad files and fails without moving them.
 3. **Transform.** dbt builds `staging` → `intermediate` → `marts`. This is where BMKG snapshots are deduplicated, the same quake in both catalogues is matched, and every quake gets a location (province on land, nearest province at sea, a neighbouring country, or open ocean) with PostGIS.
-4. **Publish and serve.** Only when the whole build passes, `quake transform` copies the marts into the `published` schema in one transaction. The dashboard reads nothing else.
+4. **Publish and serve.** Only when every model ran and every blocking test passed (warning tests are reported, not blocking), `quake transform` copies the marts into the `published` schema in one transaction. The dashboard's numbers, maps and charts come only from `published`; its freshness status also reads the pipeline's heartbeats in `raw.ingest_state`.
 5. **Orchestrate.** Four Airflow DAGs call the same CLI. Airflow holds no data logic, so every step also runs by hand and is tested without Airflow.
 
 ## How to run
 
-Requirements: Docker with Compose. Nothing else is needed on the host.
+Requirements: Docker with Compose; nothing else is needed on the host. The `postgis/postgis` image is published for x86-64 (amd64) only, so on ARM machines such as Apple Silicon Docker runs it through amd64 emulation, which works but is slower.
 
 ```bash
-git clone <this repository>
-cd <repository folder>
+git clone https://github.com/OWNER/REPO.git   # this repository's URL
+cd REPO
+echo "AIRFLOW_UID=$(id -u)" >> .env            # Linux only: lets Airflow write to the checkout
 docker compose up -d
 ```
 
@@ -81,8 +82,6 @@ docker compose up -d
 | Warehouse | `postgresql://quake:quake@localhost:5433/quake` |
 
 On the first start, the `quake_setup` DAG downloads the province and country maps, backfills USGS since 2016 (one request per calendar year, split automatically when a year exceeds 20,000 events) and runs the first `dbt build`. That takes roughly 10 to 20 minutes; until then the dashboard says that the first data is being prepared. After that the regular schedules take over. Every service binds to `127.0.0.1` only.
-
-On Linux, add `AIRFLOW_UID=<output of id -u>` to `.env` once so Airflow can write to your checkout (see `.env.example`).
 
 ### Without Airflow (development)
 
@@ -204,7 +203,7 @@ flowchart LR
 
 (`int_earthquakes__located` also reads the raw map tables directly: it fingerprints them to know when every location must be recomputed.)
 
-One row in `fct_earthquakes` is one real earthquake, whether USGS, BMKG or both recorded it. The model files are in `transform/models/`; `uv run dbt docs generate` in `transform/` builds the full documentation with lineage. Example analyses live in `transform/analyses/` (shallow M5+ quakes per region per year, the busiest months, BMKG vs USGS magnitude differences).
+One row in `fct_earthquakes` is one earthquake after matching: a USGS event, a BMKG event, or both merged into one row. Matching is a rule (mutual nearest within 60 s and 100 km), so two records of one real quake can occasionally stay separate; a warning test lists BMKG quakes that stayed unmatched although a USGS candidate exists. The model files are in `transform/models/`; `uv run dbt docs generate` in `transform/` builds the full documentation with lineage. Example analyses live in `transform/analyses/` (shallow M5+ quakes per region per year, the busiest months, BMKG vs USGS magnitude differences).
 
 ## Design decisions and trade-offs
 
@@ -215,10 +214,10 @@ One row in `fct_earthquakes` is one real earthquake, whether USGS, BMKG or both 
 | **Airflow** instead of Dagster | Far more common in job postings. The DAGs only call the CLI, so moving to Dagster or cron means rewriting one small file. | Heavier: about 1 GB of RAM for Airflow alone. |
 | **Upserts with an `updated` guard** | Re-running any step never duplicates rows; an older copy of an event never overwrites a newer one. | Slightly more complex SQL than plain inserts. |
 | **Incremental USGS with checkpoints** | Hourly: changes since the last successful run (1-hour overlap, last 30 days); weekly: the whole history, with its own checkpoint. A checkpoint only moves after a fully successful run. | Revisions older than 30 days wait for the weekly run. |
-| **Backfill in calendar-year windows, bisected above 20,000 events** | USGS refuses larger queries; a year with a big aftershock sequence is split automatically. | More requests in dense years (paused 1 s apart). |
-| **BMKG as 10-minute snapshots** | The only way to build a BMKG history from a feed that shows ~15 quakes. | No BMKG history before collection started (December 2026); gaps while the pipeline is down. |
+| **Backfill in calendar-year windows, bisected above 20,000 events** | USGS refuses larger queries; a year with a big aftershock sequence is split automatically. | More requests in dense years (USGS requests are paused 1 s apart). |
+| **BMKG as 10-minute snapshots** | The only way to build a BMKG history from a feed that shows ~15 quakes. | BMKG history starts with what the feeds showed at the first snapshot (December 2026; the M5+ feed then still listed quakes back to late November); gaps while the pipeline is down. |
 | **Matching USGS ↔ BMKG** as mutual nearest within 60 s and 100 km | One quake should appear once, with both magnitudes. Mutual nearest avoids two BMKG quakes claiming one USGS quake. | Thresholds are judgement calls; warning tests flag doubtful cases. |
-| **Exact nearest province** (geography distance, KNN only as an upper bound) | A quake at sea belongs to the closest province up to 370 km (Indonesia's EEZ), otherwise open ocean or a neighbouring country. | The location model is the slowest step, so it is incremental, keyed on coordinates plus a fingerprint of the maps and rules. |
+| **Exact nearest province** (geography distance, KNN only as an upper bound) | On land, the province or country it is in. At sea: open ocean if all land is more than 370 km away (Indonesia's EEZ width), a neighbouring country if that country is closer than any Indonesian province, otherwise the nearest province. | The location model is the slowest step, so it is incremental, keyed on coordinates plus a fingerprint of the maps and rules. |
 | **Magnitudes are not converted to "SR" (Richter)** | Indonesian media say "SR", but modern catalogues use other scales (mb, Mw) and there is no honest conversion. The dashboard shows "Magnitudo 5,4 (BMKG)" or "(USGS, mb)". | Readers have to learn one sentence: "the news calls this SR". |
 | **One PostgreSQL advisory lock** for every pipeline step | Ingestion and dbt never overlap, whether started by Airflow or by hand. Airflow pools were tried first, but they do not cover manual runs. | The lock is cooperative: a raw SQL session can still bypass it. |
 | **Write-audit-publish** (`published` schema) | A failed test never reaches the dashboard; readers see the old set or the new set, never a mix. The dashboard reads facts, maps and build info in one transaction, in the publisher's lock order. | One copy of the marts (small here). |
@@ -235,14 +234,14 @@ A full walkthrough of these concepts, with file and line references, exercises a
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push: `ruff check`, `pytest` against a PostGIS service, loading the sample data twice to prove the second load adds no rows, and a full `dbt build` on sample data (`tests/fixtures/`, including simplified real maps). CI never calls USGS or BMKG.
+`.github/workflows/ci.yml` runs on every push: `ruff check`, `pytest` against a PostGIS service, loading the sample data twice and checking the exact row counts per source and BMKG feed both times (so a second load adds nothing and a load that loaded nothing fails), and a full `dbt build` on sample data followed by a check of the published earthquakes (`tests/fixtures/`, including simplified real maps). CI never calls USGS or BMKG.
 
 ## Limitations
 
-- BMKG history only exists from the moment this pipeline started collecting (December 2026); before that the data is USGS only.
+- BMKG history only exists from the first snapshot (December 2026, plus the older quakes the feeds still listed then, back to late November); before that the data is USGS only.
 - USGS rarely records quakes below about magnitude 4 in Indonesia, so counts of small quakes are not comparable over sources.
 - Province borders are the 34 provinces of 2017. The four newer Papua provinces (2022) are counted under Papua or Papua Barat.
-- Quakes at sea are attributed to the nearest province within 370 km; that is a convention, not an administrative fact.
+- Quakes at sea are attributed to the nearest land (an Indonesian province or a neighbouring country) within 370 km; that is an attribution rule, not an administrative fact.
 - Airflow runs with LocalExecutor on one machine, and credentials in `docker-compose.yml` are local development defaults, not suitable for a shared server.
 - Freshness is shown on the dashboard, but there is no alerting (e-mail, chat) yet.
 

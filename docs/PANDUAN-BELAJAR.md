@@ -809,8 +809,8 @@ CI adalah **pemeriksaan otomatis setiap kali kode dikirim** ke GitHub. Di proyek
 2. memasang dependency persis dari `uv.lock`;
 3. **lint** dengan `ruff`;
 4. **pytest** (100 tes);
-5. memuat **data sampel**, lalu memuatnya **sekali lagi** dan memeriksa bahwa jumlah barisnya tidak bertambah (bukti idempotency);
-6. **`dbt build`** lengkap dengan 68 tes data, lalu publikasi.
+5. memuat **data sampel**, lalu memuatnya **sekali lagi**. Setiap kali, jumlah baris per sumber harus **persis** 5 USGS dan 15/15/1 per feed BMKG (`tests/fixtures/ci/check_counts.py`). Angka persis, bukan sekadar "sama dengan sebelumnya": review menunjukkan bahwa muatan yang gagal total juga "sama" (0 = 0);
+6. **`dbt build`** lengkap dengan 68 tes data, lalu publikasi, dan pemeriksaan bahwa `published` berisi persis 32 gempa sampel.
 
 Kalau satu langkah gagal, commit itu ditandai ❌ merah di GitHub. Gunanya: kesalahan ketahuan **sebelum** sampai ke pipeline yang berjalan, dan orang lain (termasuk perekrut) bisa melihat bahwa proyek ini benar-benar teruji, bukan hanya "jalan di laptop saya".
 
