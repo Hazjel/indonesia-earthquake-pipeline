@@ -507,7 +507,11 @@ Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 
 docker compose up -d          # warehouse + Airflow; pipeline langsung berjalan sendiri
 ```
 
-Buka **http://localhost:8080** (user `airflow`, password `airflow`, hanya untuk pengembangan lokal). Beberapa perintah berguna:
+Buka **http://localhost:8080** (user `airflow`, password `airflow`, hanya untuk pengembangan lokal):
+
+![Daftar DAG di Airflow](img/airflow-dags.png)
+
+Beberapa perintah berguna:
 
 ```bash
 docker compose exec airflow-scheduler airflow dags list                        # daftar DAG
@@ -576,6 +580,8 @@ Kadang dua DAG ingin memakai sumber daya yang sama pada waktu yang sama, misalny
 - pool `usgs` dengan 1 slot: hanya satu unduhan USGS sekaligus, supaya sopan pada API publik.
 
 Pool dibuat oleh layanan `airflow-init` di `docker-compose.yml`.
+
+Ini terlihat nyata pada start pertama (17 Des 2026). Tiga DAG sama-sama ingin menjalankan dbt, yaitu mingguan, setup, dan per jam. Pool membuat mereka **mengantre satu per satu**. Karena itu run per jam pertama tercatat 10 menit 42 detik: sebagian besar waktunya dipakai menunggu giliran, bukan bekerja.
 
 ### Konsep 6: Image dan virtualenv terpisah
 
