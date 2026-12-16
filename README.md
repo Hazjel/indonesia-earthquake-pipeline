@@ -58,7 +58,7 @@ flowchart LR
     RAW --> DBT --> STG --> MART --> PUB --> DASH
 ```
 
-1. **Extract.** `quake bmkg|usgs|backfill|boundaries` fetches the sources (rate-limited) and validates every record with pydantic: coordinates like `8.89 LS`, UTC timestamps, no NaN. The raw response is saved unchanged to a landing zone first (`data/raw/<source>/<date>/<time>_<name>_<hash>.json`), so any load can be replayed with `quake reload`.
+1. **Extract.** `quake bmkg|usgs|backfill|boundaries` fetches the sources sparingly (USGS requests 1 s apart, BMKG once per 10-minute snapshot, the maps once) and validates every record with pydantic: coordinates like `8.89 LS`, UTC timestamps, no NaN. The raw response is saved unchanged to a landing zone first (`data/raw/<source>/<date>/<time>_<name>_<hash>.json`), so any load can be replayed with `quake reload`.
 2. **Load.** Records are upserted into the `raw` schema. Loading the same file again adds no rows (it only refreshes load timestamps); a revised USGS event replaces the old version only when it is newer. During a live fetch, a response that fails validation is quarantined as `*.json.bad` and the run is marked failed; `quake reload` reports bad files and fails without moving them.
 3. **Transform.** dbt builds `staging` → `intermediate` → `marts`. This is where BMKG snapshots are deduplicated, the same quake in both catalogues is matched, and every quake gets a location (province on land, nearest province at sea, a neighbouring country, or open ocean) with PostGIS.
 4. **Publish and serve.** Only when every model ran and every blocking test passed (warning tests are reported, not blocking), `quake transform` copies the marts into the `published` schema in one transaction. The dashboard's numbers, maps and charts come only from `published`; its freshness status also reads the pipeline's heartbeats in `raw.ingest_state`.
@@ -66,7 +66,7 @@ flowchart LR
 
 ## How to run
 
-Requirements: Docker with Compose; nothing else is needed on the host. The `postgis/postgis` image is published for x86-64 (amd64) only, so on ARM machines such as Apple Silicon Docker runs it through amd64 emulation, which works but is slower.
+Requirements: Docker with Compose; nothing else is needed on the host. The `postgis/postgis` image is published for x86-64 (amd64) only, so ARM machines need amd64 emulation: Docker Desktop (e.g. on Apple Silicon) provides it, slower but working; plain Docker Engine on ARM Linux needs QEMU binfmt handlers installed first.
 
 ```bash
 git clone https://github.com/OWNER/REPO.git   # this repository's URL
