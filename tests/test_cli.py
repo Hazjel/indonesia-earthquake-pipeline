@@ -5,9 +5,11 @@ fixture empties before and after every test (see conftest.py).
 """
 
 import json
+import subprocess
 from datetime import UTC, datetime
 
 import httpx
+import psycopg
 import pytest
 
 import quake.__main__ as cli
@@ -47,8 +49,9 @@ def state(conn, name):
 def test_narrow_backfill_does_not_start_incremental(db, fake_usgs):
     cli.main(["backfill", "--start", "2026-01-01"])
     assert state(db, cli.CHECKPOINT) is None and state(db, cli.CHECKPOINT_FULL) is None
-    with pytest.raises(SystemExit, match="no USGS checkpoint"):
+    with pytest.raises(SystemExit) as stopped:  # not an error: "not set up yet", which Airflow shows as skipped
         cli.main(["usgs"])
+    assert stopped.value.code == cli.NOT_READY == 99
 
 
 def test_full_backfill_starts_both_incremental_modes(db, fake_usgs):
@@ -97,3 +100,31 @@ def test_reload_skips_a_bad_file_loads_the_rest_and_fails_visibly(db, tmp_path):
     assert db.execute("select count(*) from raw.bmkg_events where feed = 'gempaterkini'").fetchone()[0] == 15
     assert db.execute("select count(*) from raw.bmkg_events where feed = 'autogempa'").fetchone()[0] == 1  # after the bad one
     assert bad.exists()  # reload reports but never renames: a code bug must not quarantine good files
+
+
+def lock_is_free(url):
+    with psycopg.connect(url) as other:
+        return other.execute("select pg_try_advisory_lock(%s)", [cli.WAREHOUSE_LOCK]).fetchone()[0]
+
+
+def test_warehouse_lock_keeps_a_second_session_out(db, test_db_url):
+    cli.lock_warehouse(db)
+    assert lock_is_free(test_db_url) is False  # e.g. a manual run while Airflow is busy has to wait
+
+
+def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_url, monkeypatch):
+    seen = {}
+
+    def fake_dbt(command, cwd):
+        seen.update(command=command, cwd=cwd, lock_free=lock_is_free(test_db_url))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_dbt)
+    cli.main(["transform", "--full-refresh"])
+    assert seen["command"][1:] == ["build", "--profiles-dir", ".", "--full-refresh"]
+    assert seen["cwd"] == cli.TRANSFORM_DIR and (cli.TRANSFORM_DIR / "dbt_project.yml").exists()
+    assert seen["lock_free"] is False  # no ingestion can change raw data while dbt reads it
+
+    monkeypatch.setattr(cli.subprocess, "run", lambda command, cwd: subprocess.CompletedProcess(command, 2))
+    with pytest.raises(SystemExit, match="dbt build failed"):
+        cli.main(["transform"])

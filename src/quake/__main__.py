@@ -6,11 +6,18 @@
     backfill  USGS history in yearly windows (default 2016-01-01 .. now)
     boundaries    province polygons and neighbouring countries (reference maps, run once)
     reload    replay every file in data/raw into the raw tables
+    transform     dbt build (add --full-refresh to recompute everything); the only way to run dbt
+
+Every command first takes the warehouse lock, so ingestion and dbt never overlap: dbt always reads one
+consistent version of the raw tables, whether a step was started by Airflow or by hand.
 """
 
 import argparse
 import logging
 import os
+import shutil
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -32,6 +39,11 @@ OVERLAP = timedelta(hours=1)  # re-ask a little: absorbs up to 1 h of clock skew
 # Parsers turn every malformed response into ValueError (pydantic's ValidationError and JSON errors are ValueErrors).
 # Anything else is a bug in our code and must crash, not quarantine good data.
 DATA_ERRORS = (ValueError,)
+# Exit code for "nothing to do yet" (the warehouse is not set up). Airflow's BashOperator marks a task that
+# exits with 99 as skipped, not failed, so the regular DAGs simply wait for the setup DAG.
+NOT_READY = 99
+WAREHOUSE_LOCK = 20261216  # any fixed number; every `quake` command holds this advisory lock while it runs
+TRANSFORM_DIR = Path(__file__).resolve().parents[2] / "transform"
 
 log = logging.getLogger("quake")
 
@@ -66,6 +78,21 @@ def store(conn, source: str, name: str, body: bytes) -> bool:
     return load(conn, raw.land(DATA_DIR, source, name, body), quarantine=True)
 
 
+def lock_warehouse(conn) -> None:
+    """Hold the warehouse lock for the rest of this session (released when the connection closes)."""
+    if not conn.execute("select pg_try_advisory_lock(%s)", [WAREHOUSE_LOCK]).fetchone()[0]:
+        log.info("another pipeline step is using the warehouse; waiting until it finishes")
+        conn.execute("select pg_advisory_lock(%s)", [WAREHOUSE_LOCK])
+
+
+def run_dbt(full_refresh: bool) -> int:
+    dbt = shutil.which("dbt", path=str(Path(sys.executable).parent))  # dbt from this same virtualenv
+    if dbt is None:
+        raise SystemExit(f"dbt not found next to {sys.executable}; install the project with `uv sync`")
+    command = [dbt, "build", "--profiles-dir", "."] + (["--full-refresh"] if full_refresh else [])
+    return subprocess.run(command, cwd=TRANSFORM_DIR).returncode
+
+
 def run_usgs(conn, client, start: datetime, end: datetime, updated_after: datetime | None = None) -> None:
     def fetch(s, e):
         return usgs.fetch(client, s, e, updated_after)
@@ -89,6 +116,9 @@ def main(argv: list[str] | None = None) -> None:
     backfill.add_argument("--end", type=utc, default=None, help="default: now")
     sub.add_parser("boundaries")
     sub.add_parser("reload")
+    transform = sub.add_parser("transform")
+    transform.add_argument("--full-refresh", action="store_true",
+                           help="recompute every model from scratch, incremental ones included")
     args = parser.parse_args(argv)
 
     now = datetime.now(UTC)
@@ -104,9 +134,14 @@ def main(argv: list[str] | None = None) -> None:
     )
     failed = 0
     with client, psycopg.connect(DATABASE_URL) as conn:
+        lock_warehouse(conn)
         raw.ensure_schema(conn)
         conn.commit()
-        if args.command == "bmkg":
+        if args.command == "transform":
+            code = run_dbt(args.full_refresh)
+            if code:
+                raise SystemExit(f"dbt build failed (exit code {code}), see the log above")
+        elif args.command == "bmkg":
             for feed in bmkg.FEEDS:  # one broken feed must not stop the other two
                 try:
                     ok = store(conn, "bmkg", feed, bmkg.fetch(client, feed))
@@ -118,7 +153,8 @@ def main(argv: list[str] | None = None) -> None:
             name = CHECKPOINT_FULL if args.full else CHECKPOINT
             checkpoint = raw.get_state(conn, name)
             if checkpoint is None:
-                raise SystemExit("no USGS checkpoint yet: run a full `quake backfill` (from 2016, up to now) first")
+                log.warning("no USGS checkpoint yet: run a full `quake backfill` (from 2016, up to now) first")
+                raise SystemExit(NOT_READY)
             # Start from the checkpoint, not from today, so an outage longer than LOOKBACK is still covered.
             start = BASELINE_START if args.full else min(checkpoint, now) - LOOKBACK
             run_usgs(conn, client, start, now, updated_after=checkpoint - OVERLAP)

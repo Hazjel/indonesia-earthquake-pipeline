@@ -2,14 +2,16 @@
     config(
         materialized='incremental',
         unique_key='earthquake_id',
+        on_schema_change='fail',
         post_hook="delete from {{ this }} as l where not exists (select 1 from {{ ref('int_earthquakes__unified') }} as u where u.earthquake_id = l.earthquake_id)"
     )
 }}
 -- Incremental: locating a quake is the slow part of the whole build (polygon distances), so a normal run
--- only locates quakes that are new or whose coordinates changed; the rest keep their stored result.
+-- only locates quakes that are new, whose coordinates changed, or whose stored result was computed with
+-- other maps or rules (rules_version, see macros/location_rules_version.sql); the rest keep their result.
 -- The post-hook drops rows for quakes that no longer exist (e.g. a BMKG-only quake that got matched to
--- USGS and so changed id). Run with --full-refresh after new maps (`quake boundaries`) or a changed
--- var('offshore_max_km'): the setup and the weekly DAG do exactly that.
+-- USGS and so changed id). If the columns of this model change, the incremental run fails on purpose
+-- (on_schema_change='fail'): run `quake transform --full-refresh`.
 --
 -- Where each earthquake is, relative to Indonesia (84% of them are at sea). Rules, in this order:
 --   land        inside an Indonesian province polygon                 -> that province
@@ -33,6 +35,7 @@ with quakes as (
     where not exists (
         select 1 from {{ this }} as done
         where done.earthquake_id = u.earthquake_id and done.lat = u.lat and done.lon = u.lon
+          and done.rules_version = {{ location_rules_version() }}
     )
     {% endif %}
 ),
@@ -105,6 +108,7 @@ select
     q.earthquake_id,
     q.lat,                                                  -- the coordinates this result belongs to
     q.lon,
+    {{ location_rules_version() }}                          as rules_version,
     c.location_type,
     case
         when c.location_type = 'land' then c.land_province

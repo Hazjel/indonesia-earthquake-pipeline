@@ -1,6 +1,8 @@
 # `docker compose up -d` starts the warehouse and Airflow, which then runs the whole pipeline:
 # setup once (maps, USGS history, dbt), BMKG every 10 minutes, USGS every hour, a full USGS check weekly.
 # Airflow web UI: http://localhost:8080 (user airflow / password airflow, local development only).
+# On Linux, run `echo "AIRFLOW_UID=$(id -u)" > .env` once, so Airflow can write data/raw and transform/target
+# in your checkout (Docker Desktop on Windows/macOS does not need it).
 #
 # Based on the official Airflow docker-compose (apache/airflow 3.4.1), slimmed down: LocalExecutor
 # (tasks run inside the scheduler), so no Redis, Celery workers or Flower; no triggerer (no deferrable tasks).
@@ -32,7 +34,8 @@ x-airflow-common: &airflow-common
   volumes:
     - .:/opt/project                      # code, DAGs, dbt project and the landing zone (data/raw)
     - airflow-logs:/opt/airflow/logs
-  user: "50000:0"
+  user: "${AIRFLOW_UID:-50000}:0"
+  restart: unless-stopped    # comes back after a Docker restart; stays down after `docker compose stop`
   depends_on: &airflow-depends-on
     airflow-db:
       condition: service_healthy
@@ -50,6 +53,7 @@ services:
       - "127.0.0.1:5433:5432"  # localhost only; 5433 avoids clashing with a locally installed Postgres
     volumes:
       - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -64,6 +68,7 @@ services:
       POSTGRES_DB: airflow
     volumes:
       - airflow-db:/var/lib/postgresql/data
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "airflow"]
       interval: 5s
@@ -72,17 +77,14 @@ services:
   airflow-init:
     <<: *airflow-common
     user: "0:0"
+    restart: "no"              # a one-off job: migrate the metadata DB, create the UI user, then exit
     entrypoint: /bin/bash
     command:
       - -c
       - |
         set -e
         /entrypoint airflow version
-        # Pools limit how many tasks may use a resource at once:
-        # one dbt build at a time (they share transform/target), one USGS download at a time (be polite).
-        /entrypoint airflow pools set dbt 1 "one dbt build at a time"
-        /entrypoint airflow pools set usgs 1 "one USGS download at a time"
-        chown -R 50000:0 /opt/airflow/logs
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs
     environment:
       <<: *airflow-env
       _AIRFLOW_DB_MIGRATE: "true"
@@ -103,7 +105,6 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
-    restart: always
     depends_on:
       <<: *airflow-depends-on
       airflow-init:
@@ -118,7 +119,6 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
-    restart: always
     depends_on:
       <<: *airflow-depends-on
       airflow-init:
@@ -133,7 +133,6 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
-    restart: always
     depends_on:
       <<: *airflow-depends-on
       airflow-init:

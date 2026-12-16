@@ -307,11 +307,14 @@ Pertanyaan lanjutan yang mungkin muncul:
 
 ```bash
 uv run quake boundaries                                # sekali saja: muat peta provinsi dan negara
+uv run quake transform                                 # dbt build: semua model + semua tes
+uv run quake transform --full-refresh                  # sama, tapi hitung ulang semuanya dari nol (±6 menit)
 cd transform
-uv run dbt build --profiles-dir .                      # bangun semua model + jalankan semua tes (±5,5 menit)
 uv run dbt docs generate --profiles-dir .              # buat dokumentasi + diagram lineage
 uv run dbt docs serve --profiles-dir . --port 8081     # buka http://localhost:8081
 ```
+
+`quake transform` menjalankan `dbt build` sambil memegang **kunci warehouse** (lihat M3, Konsep 5). Jadi untuk membangun model, pakai perintah itu, bukan `dbt build` langsung. `dbt docs` boleh langsung, karena hanya membaca.
 
 Hasil saat dibangun (17 Des 2026): `dbt build` lolos semua, yaitu 12 model, 2 seed, dan **67 tes data** (64 tes penghalang + 3 tes peringatan), dan `fct_earthquakes` berisi **23.915 gempa**.
 
@@ -467,8 +470,8 @@ Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 
    where f.magnitude >= 5
    group by 1, 2 order by 1, 2;
    ```
-3. **Rusak seed-nya.** Di `transform/seeds/province_names.csv`, ubah `ID-BA` menjadi `ID-XX`, lalu jalankan `uv run dbt build --profiles-dir .`. Tes mana yang gagal? Kenapa tanpa tes itu Bali akan **hilang diam-diam** dari `dim_province`? Kembalikan dengan `git checkout transform/seeds`.
-4. **Ubah aturan.** Di `transform/dbt_project.yml`, ubah `match_max_seconds` menjadi `1`, lalu build ulang. Berapa pasangan USGS ↔ BMKG yang tersisa? (Hitung dengan `select count(*) from analytics_intermediate.int_usgs_bmkg__matches`.) Kembalikan ke 60.
+3. **Rusak seed-nya.** Di `transform/seeds/province_names.csv`, ubah `ID-BA` menjadi `ID-XX`, lalu jalankan `uv run quake transform`. Tes mana yang gagal? Kenapa tanpa tes itu Bali akan **hilang diam-diam** dari `dim_province`? Kembalikan dengan `git checkout transform/seeds`.
+4. **Ubah aturan.** Di `transform/dbt_project.yml`, ubah `match_max_seconds` menjadi `1`, lalu jalankan `uv run quake transform`. Berapa pasangan USGS ↔ BMKG yang tersisa? (Hitung dengan `select count(*) from analytics_intermediate.int_usgs_bmkg__matches`.) Kembalikan ke 60.
 5. **Pertanyaan pikir:** kenapa grain tabel fakta adalah "satu gempa", bukan "satu catatan per sumber"? Apa yang salah kalau gempa yang tercatat di USGS dan BMKG dihitung dua kali?
 
 ### Pertanyaan wawancara (M2)
@@ -562,54 +565,62 @@ Airflow **tidak berisi logika data sama sekali**. Ia hanya memanggil perintah ya
 
 Format `* * * * *` disebut **cron**: menit, jam, tanggal, bulan, hari dalam minggu. Semua jadwal memakai UTC.
 
-**`catchup=False`**: kalau Airflow mati 3 hari, Airflow **tidak** menjalankan ulang 72 slot per jam yang terlewat satu per satu. Pipeline kita sudah punya **checkpoint** (M1), jadi satu run setelah hidup lagi sudah mengambil semua yang terlewat.
+**`catchup=False`**: kalau Airflow mati 3 hari, Airflow **tidak** menjalankan ulang 72 slot per jam yang terlewat satu per satu. Pipeline USGS sudah punya **checkpoint** (M1), jadi satu run setelah hidup lagi sudah mengambil semua perubahan USGS selama mati. BMKG berbeda: setiap run hanya melihat sekitar 15 gempa yang sedang ditampilkan BMKG saat itu, jadi gempa yang sudah keluar dari daftar selama Airflow mati **tidak bisa diambil lagi**, dengan atau tanpa catchup.
 
 **`max_active_runs=1`**: run berikutnya tidak dimulai selama run sebelumnya belum selesai, supaya dua run tidak saling tumpang tindih.
 
 ### Konsep 4: Kalau ada yang gagal
 
 - Perintah `quake` keluar dengan **kode error** kalau gagal (M1, Konsep 9). Airflow membaca kode itu: kode 0 berarti hijau (sukses), selain itu merah (gagal).
-- **`retries=2`, `retry_delay=5 menit`**: gangguan jaringan sesaat biasanya hilang sendiri, jadi task dicoba ulang dulu sebelum dinyatakan gagal.
+- **`retries`** dan **`retry_delay`**: gangguan jaringan sesaat biasanya hilang sendiri, jadi task dicoba ulang dulu sebelum dinyatakan gagal. Umumnya 2 kali dengan jeda 5 menit, kecuali BMKG: 1 kali dengan jeda 2 menit, karena run berikutnya toh datang 10 menit lagi.
+- **Kode 99 = "belum siap", bukan gagal.** Sebelum DAG setup selesai, belum ada checkpoint USGS. `quake usgs` lalu keluar dengan kode 99, yang dibaca BashOperator sebagai **skipped** (abu-abu/merah muda), dan `dbt_build` sesudahnya ikut ter-skip. Jadi DAG reguler menunggu setup tanpa menghasilkan run merah.
 - **`execution_timeout`**: task yang macet dihentikan, tidak dibiarkan menggantung selamanya.
 - Semua log task bisa dibaca di web UI. Run yang gagal **terlihat merah**, tidak hilang diam-diam.
 
-### Konsep 5: Pool, untuk membatasi pekerjaan yang berjalan bersamaan
+### Konsep 5: Satu kunci untuk warehouse
 
-Kadang dua DAG ingin memakai sumber daya yang sama pada waktu yang sama, misalnya setup dan run per jam sama-sama ingin menjalankan `dbt build`. Dua dbt yang menulis ke folder `transform/target` bersamaan bisa saling merusak. Karena itu ada **pool**:
-- pool `dbt` dengan 1 slot: hanya **satu** `dbt build` boleh jalan, yang lain mengantre;
-- pool `usgs` dengan 1 slot: hanya satu unduhan USGS sekaligus, supaya sopan pada API publik.
+Beberapa langkah tidak boleh berjalan bersamaan. Kalau backfill USGS menulis data mentah **sementara** `dbt build` sedang membacanya, dbt bisa memakai dua versi data sekaligus. Misalnya pasangan USGS ↔ BMKG dihitung dari koordinat lama, tapi lokasi dari koordinat baru. Dua `dbt build` bersamaan juga bisa saling menimpa.
 
-Pool dibuat oleh layanan `airflow-init` di `docker-compose.yml`.
+**Versi pertama memakai pool Airflow** (`dbt` dan `usgs`, masing-masing 1 slot). Review menemukan dua kelemahannya:
+1. Pool hanya mengatur task **di dalam Airflow**. `dbt build` yang dijalankan manual di terminal tidak ikut antre.
+2. Pool `dbt` dan pool `usgs` terpisah, sehingga backfill (pool `usgs`) tetap bisa berjalan bersamaan dengan dbt mingguan (pool `dbt`). Ini benar-benar terjadi pada start pertama: dbt mingguan mulai pukul 19.13.45, sementara backfill setup baru selesai 19.14.12.
 
-Ini terlihat nyata pada start pertama (17 Des 2026). Tiga DAG sama-sama ingin menjalankan dbt, yaitu mingguan, setup, dan per jam. Pool membuat mereka **mengantre satu per satu**. Karena itu run per jam pertama tercatat 10 menit 42 detik: sebagian besar waktunya dipakai menunggu giliran, bukan bekerja.
+**Solusinya: satu kunci di database** (`pg_advisory_lock`, `src/quake/__main__.py`). **Setiap** perintah `quake` (bmkg, usgs, backfill, boundaries, reload, transform) memegang kunci yang sama selama berjalan. Siapa pun yang datang belakangan **menunggu**, dan di log tertulis "another pipeline step is using the warehouse; waiting". Karena kuncinya ada di database, aturannya berlaku untuk Airflow **dan** untuk perintah manual. Kunci dilepas otomatis saat koneksi ditutup, termasuk kalau program crash.
+
+Inilah alasan dbt sekarang dijalankan lewat `quake transform`, bukan `dbt build` langsung: supaya dbt juga ikut memegang kunci. Pelajarannya, aturan "jangan bersamaan" harus dipasang **di tempat yang dilewati semua orang** (di sini: database), bukan di salah satu alat saja.
 
 ### Konsep 6: Image dan virtualenv terpisah
 
-Airflow dan dbt sama-sama punya banyak paket Python, dan versinya bisa bentrok. Solusinya (`airflow/Dockerfile`): kode pipeline dan dbt dipasang di **virtualenv sendiri** (`/opt/quake-venv`), terpisah dari Airflow. Versinya diambil dari `uv.lock`, sama persis dengan yang dipakai di laptop.
+Airflow dan dbt sama-sama punya banyak paket Python, dan versinya bisa bentrok. Solusinya (`airflow/Dockerfile`): **dependency** pipeline (httpx, pydantic, psycopg, dbt) dipasang di **virtualenv sendiri** (`/opt/quake-venv`), terpisah dari Airflow. Versinya diambil dari `uv.lock`, sama persis dengan yang dipakai di laptop.
 
-Kode proyek tidak disalin ke dalam image, tapi **di-mount** (`/opt/project`). Mengubah kode atau DAG tidak perlu build ulang image. Build ulang hanya perlu kalau dependency berubah.
+Kode `quake` sendiri tidak dipasang ke image. Seluruh proyek **di-mount** di `/opt/project`, dan Python membacanya dari `src/` (`PYTHONPATH`). Mengubah kode atau DAG tidak perlu build ulang image. Build ulang hanya perlu kalau dependency berubah.
+
+Di Linux, container perlu menulis ke folder proyek (`data/raw`, `transform/target`) dengan ID pengguna yang sama seperti pemilik folder. Karena itu sekali saja jalankan `echo "AIRFLOW_UID=$(id -u)" > .env`. Docker Desktop di Windows/macOS tidak membutuhkannya.
+
+Semua layanan memakai `restart: unless-stopped`: setelah Docker di-restart, semuanya hidup lagi sendiri, tapi tetap mati kalau Anda sengaja menghentikannya dengan `docker compose stop`.
 
 ### Konsep 7: Model incremental di dbt
 
 Model lokasi adalah bagian build yang paling lambat (±5 menit), karena menghitung jarak ke poligon untuk 24 ribu gempa. Padahal setiap jam paling hanya ada beberapa gempa baru. Sekarang modelnya **incremental**:
 - run pertama, atau `--full-refresh`, menghitung semua gempa;
-- run berikutnya **hanya** menghitung gempa yang baru atau yang **koordinatnya berubah** (`is_incremental()`), lalu menyimpannya dengan kunci `earthquake_id`;
+- run berikutnya **hanya** menghitung gempa yang baru, yang **koordinatnya berubah**, atau yang lokasinya dihitung dengan **peta atau aturan lain** (`is_incremental()`), lalu menyimpannya dengan kunci `earthquake_id`;
 - gempa yang sudah tidak ada (misalnya gempa BMKG yang ID-nya berubah karena kini cocok dengan USGS) dihapus oleh *post-hook*.
 
 Hasilnya, `dbt build` biasa turun dari **322 detik menjadi 71 detik**, dan model lokasinya dari **301 detik menjadi 3 detik**.
 
-Ada dua pengaman:
+Ada tiga pengaman:
 1. Tabel fakta menggabungkan lokasi dengan kunci **ID dan koordinat**, sehingga lokasi lama tidak mungkin tertempel ke koordinat baru.
-2. Tes `assert_every_quake_located` memastikan **setiap** gempa punya lokasi untuk koordinatnya yang sekarang.
+2. Setiap hasil lokasi menyimpan **sidik jari aturan** (`rules_version`, `transform/macros/location_rules_version.sql`), yaitu hash dari file peta yang dipakai ditambah batas 370 km. Kalau peta diganti atau batasnya diubah, sidik jarinya berubah dan **semua** gempa otomatis dihitung ulang pada run berikutnya. Versi pertama tidak punya ini, dan review menunjukkan akibatnya: kalau batas 370 km diubah menjadi 100 km, 2.173 gempa lama akan tetap memakai aturan lama sampai full refresh mingguan.
+3. Tes `assert_every_quake_located` memastikan **setiap** gempa punya lokasi untuk koordinat, peta, dan aturan yang sekarang, dan tidak ada lokasi "yatim" untuk gempa yang sudah tidak ada.
 
-Kapan harus `--full-refresh`? Saat peta diganti (`quake boundaries`) atau aturan lokasi diubah (`offshore_max_km`), karena hasil lama dihitung dengan peta atau aturan lama. DAG setup dan DAG mingguan selalu memakai `--full-refresh`, jadi paling lambat seminggu semuanya dihitung ulang dari nol.
+`--full-refresh` masih perlu kalau **kolom** model lokasi diubah. Run biasa sengaja gagal dengan pesan yang jelas (`on_schema_change='fail'`). DAG setup dan DAG mingguan selalu memakai `--full-refresh` sebagai jaring pengaman: setiap full refresh yang **sukses** menghitung ulang semuanya dari nol.
 
 ### Latihan M3
 
 1. **Jelajahi web UI.** Buka `http://localhost:8080`, pilih `quake_usgs_hourly`, lalu buka tampilan **Graph**. Lihat dua task dan panahnya. Klik satu run, lalu buka log task `ingest_usgs`. Berapa gempa baru yang masuk?
 2. **Jalankan manual.** Klik tombol ▶ (*Trigger*) pada `quake_bmkg_snapshot`. Perhatikan statusnya berubah dari *queued* → *running* → *success*.
 3. **Pause.** Matikan (*pause*) `quake_bmkg_snapshot` selama 30 menit, lalu hidupkan lagi. Apakah Airflow menjalankan 3 run yang terlewat? Kenapa tidak? (Petunjuk: `catchup`.)
-4. **Lihat pool.** Di menu *Admin → Pools*, lihat pool `dbt`. Kalau `quake_usgs_hourly` dan `quake_setup` sama-sama ingin menjalankan dbt, apa yang terjadi?
+4. **Lihat kunci bekerja.** Jalankan `uv run quake transform --full-refresh` di terminal (±6 menit). Sementara itu, klik *Trigger* pada `quake_bmkg_snapshot` di web UI. Buka log task-nya: ada tulisan "waiting"? Kapan task BMKG itu selesai?
 5. **Pertanyaan pikir:** kenapa `dbt build` tidak dijalankan setiap 10 menit bersama BMKG?
 
 ### Pertanyaan wawancara (M3)
@@ -620,11 +631,11 @@ Kapan harus `--full-refresh`? Saat peta diganti (`quake boundaries`) atau aturan
 **16. "Apa itu catchup, dan kenapa kamu mematikannya?"**
 "Dengan catchup, Airflow menjalankan ulang setiap slot jadwal yang terlewat. Pipeline saya incremental berbasis checkpoint, bukan berbasis tanggal jadwal, jadi satu run sudah mengambil semua yang terlewat. Menjalankan ulang 72 slot per jam hanya mengulang pekerjaan yang sama."
 
-**17. "Bagaimana pipelinemu menangani kegagalan?"**
-"Setiap perintah keluar dengan kode error kalau gagal. Airflow mencoba ulang dua kali dengan jeda 5 menit, memakai timeout supaya task tidak menggantung, dan menandai run merah kalau tetap gagal. Karena ingestion idempotent dan checkpoint hanya maju saat run sukses, mengulang run selalu aman."
+**17. "Bagaimana pipelinemu menangani kegagalan dan pekerjaan yang bersamaan?"**
+"Setiap perintah keluar dengan kode error kalau gagal. Airflow mencoba ulang dengan jeda, memakai timeout supaya task tidak menggantung, dan menandai run merah kalau tetap gagal. Kode 99 berarti 'belum siap', dan ditampilkan sebagai skipped. Karena ingestion idempotent dan checkpoint hanya maju saat run sukses, mengulang run selalu aman. Supaya ingestion dan dbt tidak pernah berjalan bersamaan, setiap langkah memegang satu advisory lock di PostgreSQL. Awalnya saya memakai pool Airflow, tapi pool tidak mengatur perintah yang dijalankan manual."
 
 **18. "Apa itu model incremental, dan kapan perlu full refresh?"**
-"Model incremental hanya memproses baris yang baru atau berubah, bukan seluruh tabel. Model lokasi saya turun dari 5 menit ke 3 detik. Perubahannya dideteksi dari ID dan koordinat. Full refresh perlu kalau logika atau data referensinya berubah, misalnya peta baru, karena hasil lama dihitung dengan aturan lama. Jadi DAG mingguan saya selalu melakukan full refresh sebagai jaring pengaman."
+"Model incremental hanya memproses baris yang baru atau berubah, bukan seluruh tabel. Model lokasi saya turun dari 5 menit ke 3 detik. Perubahannya dideteksi dari ID, koordinat, dan sidik jari peta serta aturan yang dipakai. Jadi peta baru otomatis membuat semua lokasi dihitung ulang. Full refresh tetap perlu kalau struktur kolomnya berubah, dan DAG mingguan saya selalu melakukannya sebagai jaring pengaman."
 
 ---
 
