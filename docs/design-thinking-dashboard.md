@@ -1,0 +1,134 @@
+# Design thinking: dashboard gempa (M4)
+
+Dokumen ini dibuat **sebelum** dashboard dibangun. Tujuannya supaya isi dan tampilan dashboard lahir dari kebutuhan penggunanya, bukan dari "grafik apa yang bisa dibuat". Setiap tahap boleh diulang kalau tahap berikutnya menemukan masalah.
+
+Keputusan pemilik (17 Des 2026):
+- penggunanya **campuran, tanpa prioritas**;
+- **empat pertanyaan** harus terjawab dalam ±10 detik;
+- pengujian dilakukan **otomatis**, tanpa penguji manusia.
+
+---
+
+## 1. Empathize: siapa penggunanya?
+
+Persona di bawah ini adalah **asumsi yang beralasan**, bukan hasil wawancara pengguna. Itu batasan yang jujur dari proyek portfolio ini. Dasarnya adalah data yang kita punya dan percakapan selama proyek, misalnya bahwa masyarakat Indonesia mengenal "SR" dan bahwa banyak gempa kecil hanya tercatat di BMKG karena dirasakan warga.
+
+| | **Rina, warga Mataram** | **Budi, analis kebencanaan** | **Sari, perekrut / tech lead** | **Anda, operator pipeline** |
+|---|---|---|---|---|
+| Siapa | Pernah merasakan gempa Lombok 2018. Buka dashboard dari HP setelah merasakan guncangan | Bekerja di instansi seperti BPBD. Membuat laporan bulanan | Menilai portfolio data engineer dalam beberapa menit | Data engineer yang merawat pipeline |
+| Yang ingin diketahui | "Barusan gempa? Di mana, seberapa kuat? Daerah saya sering gempa?" | "Provinsi mana paling aktif? Trennya naik? Berapa yang M5+ dan dangkal?" | "Datanya nyata? Pipeline-nya serius? Insight-nya apa?" | "Data masih masuk? Tes lolos? Ada yang macet?" |
+| Bahasa yang dipahami | Sehari-hari: "SR", WIB, nama kota/provinsi | Teknis: magnitudo, kedalaman, kelas magnitudo | Teknis data: freshness, tes, sumber | Teknis pipeline |
+| Hal yang mengganggu | Istilah asing, angka tanpa konteks, peta yang sulit dibaca di HP | Angka tanpa sumber atau definisi, data yang tidak bisa difilter | Dashboard cantik tapi tanpa bukti kualitas data | Masalah yang baru ketahuan setelah berhari-hari |
+| Waktu yang dimiliki | < 30 detik | 5–15 menit | 1–2 menit | Sekilas, beberapa kali sehari |
+
+Temuan penting dari tahap ini: **keempat persona butuh jawaban cepat di bagian atas**. Bedanya ada di seberapa dalam mereka menggali setelah itu.
+
+---
+
+## 2. Define: masalah apa yang dijawab?
+
+### Pernyataan masalah (*point of view*)
+
+- **Rina** perlu tahu dengan cepat gempa terbaru dan apakah daerahnya sering gempa, **karena** setelah merasakan guncangan ia ingin merasa yakin, tanpa membaca istilah teknis.
+- **Budi** perlu melihat sebaran dan tren gempa per provinsi yang bisa difilter dan jelas sumbernya, **karena** laporannya harus bisa dipertanggungjawabkan.
+- **Sari** perlu melihat dalam satu-dua menit bahwa data ini nyata, segar, dan teruji, **karena** ia menilai kemampuan data engineering, bukan hanya grafik.
+- **Anda** perlu tahu kalau pipeline berhenti atau datanya basi, **karena** kegagalan yang diam-diam lebih berbahaya daripada yang terlihat.
+
+### "Bagaimana kita bisa…?" (*How might we*)
+
+1. …menjawab empat pertanyaan utama (**di mana paling sering**, **gempa terbaru**, **tren**, **bisa dipercaya?**) dalam 10 detik pertama, tanpa scroll?
+2. …melayani orang awam dan analis sekaligus tanpa membuat dashboard ramai?
+3. …membuat orang memercayai angkanya dengan menunjukkan sumber, kesegaran, dan hasil tes?
+4. …jujur soal keterbatasan data tanpa membuat dashboard terasa ragu?
+
+### Prinsip desain (dipakai untuk memilih ide di tahap 3)
+
+1. **Berlapis.** Lapisan atas berisi jawaban singkat untuk semua orang; detail ada di tab berikutnya. Ini cara melayani pengguna campuran.
+2. **Bahasa Indonesia sederhana.** Istilah teknis selalu disertai penjelasan singkat. Magnitudo ditulis "Magnitudo 5,4", dengan keterangan "di berita biasa disebut SR" (keputusan M1–M2). Waktu memakai WIB, dan angka memakai koma desimal.
+3. **Setiap angka bisa ditelusuri** ke sumber (USGS/BMKG) dan ke definisinya.
+4. **Hanya data yang lolos tes** yang ditampilkan, dan kesegaran data selalu terlihat.
+5. **Jujur soal batasan.** Ditampilkan di tempat yang relevan, bukan disembunyikan: 34 provinsi (batas 2017), sampel BMKG–USGS yang masih kecil, dan arti "tidak ada laporan dirasakan".
+6. **Tenang, bukan heboh.** Ini data bencana. Tidak memakai warna menakutkan atau animasi yang terus bergerak.
+
+---
+
+## 3. Ideate: ide-ide dan pilihannya
+
+Semua ide dicatat dulu, lalu dinilai dengan prinsip di atas. N = nilai bagi pengguna, U = usaha membangun (Tinggi/Sedang/Rendah).
+
+| # | Ide | Untuk siapa | N | U | Keputusan |
+|---|---|---|---|---|---|
+| 1 | Kartu angka di atas: total, M5+, terbesar, **data terakhir masuk** | Semua | T | R | ✅ Pilih: menjawab 4 pertanyaan sekaligus |
+| 2 | Peta titik gempa (ukuran = magnitudo, warna = kedalaman) | Semua | T | S | ✅ Pilih |
+| 3 | Daftar gempa terbaru dengan label "Magnitudo 5,4 (SR)" dan WIB | Rina, semua | T | R | ✅ Pilih, ditaruh di lapisan atas |
+| 4 | Grafik tren per bulan | Budi, Sari | T | R | ✅ Pilih |
+| 5 | Peta provinsi berwarna (choropleth) + peringkat | Budi, Rina | T | S | ✅ Pilih |
+| 6 | Tabel provinsi × tahun (lonjakan Lombok 2018 terlihat) | Budi | S | R | ✅ Pilih, di tab detail |
+| 7 | BMKG vs USGS: grafik magnitudo berpasangan | Budi, Sari | S | R | ✅ Pilih, dengan catatan sampel kecil |
+| 8 | Tab "Kesehatan data": freshness per sumber, hasil tes dbt, jumlah baris | Sari, Anda | T | S | ✅ Pilih: pembeda portfolio data engineer |
+| 9 | Filter: tanggal, magnitudo minimum, pulau, sumber | Budi | T | R | ✅ Pilih, di sidebar |
+| 10 | Tombol ▶ "Putar 2016–2026" (peta bulan demi bulan) | Sari, presentasi | S | S | ✅ Pilih sebagai opsi, tidak berjalan sendiri |
+| 11 | Cari lokasi: "gempa dekat kota saya" | Rina | T | T | ⏸ Ditunda: butuh data kota/geocoding, di luar cakupan M4 |
+| 12 | Notifikasi otomatis gempa baru (email/WA) | Rina | T | T | ❌ Tidak: ini sistem peringatan, tanggung jawabnya ada di BMKG |
+| 13 | "Prediksi gempa berikutnya" | – | – | – | ❌ Tidak: secara ilmiah tidak valid dan bisa menyesatkan |
+| 14 | Konversi magnitudo ke "SR" | Rina | – | – | ❌ Tidak: sudah diputuskan, cukup label |
+| 15 | Globe 3D berputar / animasi terus-menerus | – | R | S | ❌ Tidak: melanggar prinsip 6, informasinya tidak bertambah |
+| 16 | Gempa per jam dalam sehari | Budi | R | R | ⏸ Ditunda: menarik, tapi bukan pertanyaan utama |
+| 17 | Penjelasan istilah (kedalaman, magnitudo vs intensitas) dalam ikon "?" | Rina | S | R | ✅ Pilih |
+
+### Susunan hasil ide (arsitektur informasi)
+
+```
+LAPISAN ATAS  (tanpa scroll, menjawab 4 pertanyaan)
+  [kartu]  Total gempa | M5+ | Terbesar | Data terakhir masuk (🟢/🟡/🔴)
+  [peta titik]                         [5 gempa terbaru, WIB, "Magnitudo x,y"]
+  [tren per bulan]
+
+TAB DETAIL
+  Per provinsi      peta berwarna, peringkat, tabel provinsi × tahun     (Budi, Rina)
+  BMKG vs USGS      magnitudo berpasangan, hanya-di-satu-sumber          (Budi, Sari)
+  Gempa terbaru     tabel lengkap 50 gempa terakhir                      (Rina)
+  Kesehatan data    freshness, hasil tes dbt, jumlah baris, batasan      (Sari, Anda)
+
+SIDEBAR           filter tanggal, magnitudo minimum, pulau, sumber
+```
+
+---
+
+## 4. Prototype: bagaimana versi kasarnya dibuat
+
+Dibangun bertahap, dan setiap tahap dicek sebelum lanjut:
+
+1. **Wireframe** (sudah ada di atas, susunan teks). Murah untuk diubah.
+2. **Prototipe pertama di Streamlit dengan data asli**: lapisan atas saja (kartu, peta, gempa terbaru, tren). Lapisan ini yang menjawab empat pertanyaan, jadi diuji paling dulu.
+3. **Tab detail** ditambahkan setelah lapisan atas lolos uji.
+4. **Animasi dan penjelasan istilah** paling akhir, karena nilainya ada tapi tidak kritis.
+
+Aturan teknis prototipe:
+- dashboard hanya membaca tabel **marts** yang sudah lolos tes dbt;
+- query untuk setiap angka ditulis sebagai fungsi terpisah, supaya bisa dites dengan pytest (angka di dashboard = angka dari SQL);
+- warna mengikuti palet yang aman untuk buta warna.
+
+---
+
+## 5. Test: bagaimana mengujinya (otomatis)
+
+Karena tidak ada penguji manusia, setiap pertanyaan utama diubah menjadi **tugas yang bisa dicek otomatis**: lewat screenshot browser, isi halaman, dan pytest. Hasilnya dicatat di bagian "Hasil uji" setelah prototipe jadi.
+
+| Pertanyaan / kebutuhan | Tugas uji | Lolos kalau |
+|---|---|---|
+| Di mana paling sering gempa? | Buka dashboard, baca lapisan atas | Peta terlihat tanpa scroll di layar 1440×900, dan provinsi teratas di tab Per provinsi sama dengan hasil query SQL |
+| Gempa terbaru apa? | Baca daftar gempa terbaru | Gempa terbaru di dashboard = baris terbaru `fct_earthquakes`; waktu dalam WIB; format "Magnitudo x,y" |
+| Bagaimana trennya? | Lihat grafik tren | Total semua bulan = total gempa pada filter yang sama; lonjakan NTB 2018 terlihat di tabel provinsi × tahun |
+| Apakah datanya bisa dipercaya? | Buka tab Kesehatan data | Waktu "terakhir masuk" per sumber sama dengan database; status 🔴 muncul kalau data dibuat seolah-olah basi |
+| Bahasa sederhana | Pindai teks halaman | Tidak ada istilah teknis tanpa penjelasan di lapisan atas; semua angka berformat Indonesia |
+| Filter bekerja | Ubah magnitudo minimum ke 5 | Kartu "Total" = jumlah gempa M5+ dari SQL |
+| Layar HP | Buka pada lebar 390 px | Tidak ada konten terpotong; peta dan daftar gempa terbaru tetap terbaca |
+| Aksesibilitas warna | Cek palet | Lolos pemeriksaan buta warna |
+| Kecepatan | Ukur waktu buka pertama | Lapisan atas tampil dalam < 5 detik |
+
+Kalau ada tugas yang gagal, kembali ke tahap 3 atau 4, perbaiki, lalu uji lagi. Hasil dan perbaikannya dicatat di bawah.
+
+### Hasil uji
+
+*(Diisi setelah prototipe dibuat.)*
