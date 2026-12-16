@@ -78,9 +78,11 @@ with st.sidebar:
     # Keyed widget: the user's choice survives reruns, also when a new publication moves `last`. The choice is
     # clipped to the new bounds, and a choice that ended at the newest day keeps ending at the newest day.
     chosen = st.session_state.get("period")
-    if chosen is None:
+    if not chosen:  # first visit, or the field was cleared
         st.session_state["period"] = (first, last)
-    elif len(chosen) == 2:  # a half-picked range (one date so far) is left alone
+    elif len(chosen) == 1:  # a half-picked range (one date so far): only kept inside the bounds
+        st.session_state["period"] = (min(max(chosen[0], first), last),)
+    else:
         keep_end = last if chosen[1] == st.session_state.get("period_last") else min(chosen[1], last)
         keep_start = max(chosen[0], first)
         st.session_state["period"] = (keep_start, keep_end) if keep_start <= keep_end else (first, last)
