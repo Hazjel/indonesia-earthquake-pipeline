@@ -18,12 +18,29 @@ Data scientist atau analis bertanya: *"Provinsi mana yang paling sering gempa bu
 
 Sistem inilah yang disebut **pipeline data**, dan membangun serta merawatnya adalah pekerjaan utama data engineer. Proyek ini membangun semua langkah tersebut untuk data gempa Indonesia.
 
+### Alur pipeline
+
+![Alur pipeline data gempa](img/pipeline.png)
+
+Label hijau **built** berarti sudah dibangun. Label abu-abu **planned** berarti belum. Gambar ini dibuat dari kode (`docs/make_pipeline_diagram.py`), jadi angka dan statusnya diperbarui setiap tahap selesai:
+
+```bash
+uv run --with matplotlib python docs/make_pipeline_diagram.py
 ```
-USGS API ─┐                                    ┌─ dbt: staging → marts ─→ Dashboard
-          ├─→ data/raw (file) ─→ Postgres raw ─┤
-BMKG API ─┘   [M1]               [M1]          └─ (M2)                   (M4)
-                     semua dijadwalkan oleh Airflow (M3)
-```
+
+Cara membaca langkahnya:
+
+1. **Data sources.** Ada dua sumber dengan sifat berbeda. USGS punya riwayat panjang dan datanya bisa direvisi. BMKG hanya menampilkan sekitar 15 gempa terbaru, dalam format teks.
+2. **Extract.** Python mengambil data: snapshot BMKG, backfill USGS per tahun, dan incremental USGS dengan watermark.
+3. **Landing zone.** Respons disimpan apa adanya sebagai file dan tidak pernah diubah. Dari file inilah semua tabel bisa dibangun ulang.
+4. **Raw layer.** File divalidasi, lalu di-upsert ke PostgreSQL. Menjalankan ulang tidak membuat data ganda.
+5. **Clean, enrich, match (dbt).** Data dirapikan, setiap gempa diberi provinsi lewat peta, dan gempa yang sama di USGS dan BMKG dicocokkan.
+6. **Marts + tests (dbt).** Tabel akhir berbentuk skema bintang. Kalau tes mutu data gagal, run ikut gagal dan data rusak tidak sampai ke dashboard.
+7. **Serve.** Dashboard Streamlit untuk pengguna.
+8. **Orchestration (Airflow).** Menjalankan langkah 2–7 secara otomatis sesuai jadwal, mengulang kalau gagal, dan menyimpan log.
+9. **CI (GitHub Actions).** Setiap perubahan kode otomatis dites.
+
+Pola ini, yaitu sumber → landing → raw → staging → marts → penyajian, dijalankan oleh orkestrator dan dijaga oleh tes. Polanya sama dengan yang dipakai di perusahaan; yang berbeda hanya alatnya.
 
 | Tahap | Isi | Status |
 |---|---|---|
