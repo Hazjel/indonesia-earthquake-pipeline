@@ -184,3 +184,7 @@ Review kode menemukan 8 masalah MAJOR yang tidak terlihat dari uji di atas, kare
 | Animasi crash | Filter hanya berisi satu bulan | Sakelar animasi nonaktif kalau kurang dari dua bulan |
 
 Setiap perbaikan diberi tes pytest (100 tes lolos), dan perilaku halaman dicek dengan Streamlit AppTest: angka 23.916 / 2.453 / 7,8, filter "semua", sakelar animasi untuk satu dan dua bulan, serta pesan saat schema `published` belum ada dan saat database tidak bisa dihubungi.
+
+Pemeriksaan ulang menemukan 2 MAJOR lagi, keduanya akibat perbaikan di atas:
+- **Deadlock.** Dashboard membaca `build_info` lebih dulu, sedangkan publisher menggantinya paling akhir. Dengan dua koneksi, PostgreSQL benar-benar melaporkan `DeadlockDetected`. Perbaikan: dashboard membaca dalam urutan yang sama dengan publisher, dan tes dua koneksi menjaga urutan itu.
+- **Status baru, data lama.** Pada halaman yang dibiarkan terbuka, status diperbarui setiap menit tapi datanya tidak. Perbaikan: paket data di-cache per waktu publikasi, dan halaman dijalankan ulang begitu ada publikasi baru.

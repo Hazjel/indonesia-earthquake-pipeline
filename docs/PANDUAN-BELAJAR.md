@@ -684,7 +684,7 @@ Kalau dashboard membaca langsung tabel `analytics_marts`, ada dua masalah:
 1. Saat `dbt build` berjalan, tabel sedang dibangun ulang, sehingga pembaca bisa melihat setengah data lama dan setengah data baru.
 2. Kalau ada tes yang **gagal**, model sebelumnya sudah terlanjur diganti. Data yang salah langsung tampil.
 
-Solusinya: schema **`published`** (`src/quake/__main__.py:162`). Setelah `dbt build` **lolos semua tes**, `quake transform` menyalin keempat tabel marts ke `published` dalam **satu transaksi**. Kalau build gagal, langkah ini tidak dijalankan (`src/quake/__main__.py:237`), dan dashboard tetap menampilkan data terakhir yang lolos. Pembaca selalu melihat set lama **atau** set baru, tidak pernah campuran, karena di PostgreSQL perintah `create table` / `drop table` juga ikut transaksi.
+Solusinya: schema **`published`** (`src/quake/__main__.py:162`). Setelah `dbt build` **lolos semua tes penghalang**, `quake transform` menyalin keempat tabel marts ke `published` dalam **satu transaksi**. Kalau build gagal, langkah ini tidak dijalankan (`src/quake/__main__.py:237`), dan dashboard tetap menampilkan data terakhir yang lolos. Pembaca selalu melihat set lama **atau** set baru, tidak pernah campuran, karena di PostgreSQL perintah `create table` / `drop table` juga ikut transaksi.
 
 Di perusahaan pola ini disebut **write-audit-publish (WAP)**: tulis ke tempat tersembunyi, periksa, baru terbitkan.
 
@@ -696,7 +696,9 @@ Tes berstatus **peringatan** (`warn_*.sql`) memang boleh terbit. Tes itu menanda
 
 Ikut disimpan `published.build_info`: kapan diterbitkan, versi dbt, jumlah model, dan jumlah tes yang lolos. Isinya ditampilkan di tab "Kesehatan data".
 
-Sisi pembaca juga harus konsisten. Dashboard membaca fakta, peta provinsi, dan `build_info` sebagai **satu paket** (`load_snapshot`, `src/quake/dashboard.py:60`). Kalau publikasi baru masuk di tengah pembacaan, waktu terbit sebelum dan sesudahnya berbeda, lalu paketnya dibaca ulang. Jadi fakta baru tidak pernah tampil di atas peta lama.
+Sisi pembaca juga harus konsisten. Dashboard membaca fakta, peta provinsi, dan `build_info` sebagai **satu paket**, dalam **satu transaksi** (`load_snapshot`, `src/quake/dashboard.py:60`). Selama transaksi itu berjalan, PostgreSQL memegang kunci baca pada setiap tabel yang sudah dibaca, sehingga publikasi baru harus menunggu sampai pembacaan selesai. Hasilnya, fakta baru tidak pernah tampil di atas peta lama.
+
+**Urutan bacanya juga penting.** Versi pertama membaca `build_info` lebih dulu, sedangkan publisher mengganti `build_info` paling akhir. Review menemukan akibatnya: pembaca memegang `build_info` sambil menunggu tabel fakta, dan publisher memegang tabel fakta sambil menunggu `build_info`. Keduanya saling menunggu (**deadlock**), dan PostgreSQL membatalkan salah satunya. Tes dengan dua koneksi (`tests/test_cli.py`, `test_dashboard_reads_in_the_publishers_lock_order`) benar-benar menghasilkan `DeadlockDetected` dengan urutan lama. Sekarang pembaca memakai urutan yang sama dengan publisher (fakta → provinsi → `build_info`). Aturan umumnya: semua pihak yang mengunci beberapa tabel harus menguncinya **dalam urutan yang sama**.
 
 ### Konsep 2: Logika dipisah dari tampilan
 
@@ -706,11 +708,15 @@ Ini bukan khusus dashboard: memisahkan **logika** dari **lapisan tampilan atau I
 
 ### Konsep 3: Cache dan TTL
 
-Setiap klik di Streamlit menjalankan ulang seluruh file `app.py` dari atas. Tanpa cache, setiap klik berarti query 24 ribu baris ke database. `@st.cache_data(ttl=300)` (`dashboard/app.py:34`) menyimpan hasil query selama 300 detik (*TTL*, *time to live*). Setelah itu query dijalankan lagi, sehingga data baru dari Airflow muncul paling lambat 5 menit kemudian.
+Setiap klik di Streamlit menjalankan ulang seluruh file `app.py` dari atas. Tanpa cache, setiap klik berarti query 24 ribu baris ke database. `@st.cache_data` menyimpan hasil fungsi dan memakainya lagi selama kuncinya sama.
 
-TTL-nya berbeda per data: paket data terbit (gempa, peta provinsi, info build) 5 menit, status kesehatan 1 menit (harus cepat memberi tahu kalau ada masalah). Hasilnya: buka pertama 3,7 detik, buka berikutnya 2,0 detik.
+Ada dua cara menentukan kapan cache dianggap basi:
+- **TTL** (*time to live*): hasil dibuang setelah waktu tertentu. Status kesehatan memakai `ttl=60` (`dashboard/app.py:42`), karena harus cepat memberi tahu kalau ada masalah.
+- **Kunci versi**: paket data (gempa, peta provinsi, info build) di-cache dengan kunci **waktu publikasi terakhir** (`snapshot(version)`, `dashboard/app.py:35`). Selama tidak ada publikasi baru, paketnya tidak pernah dibaca ulang. Begitu ada publikasi baru, kuncinya berubah dan paket dibaca lagi. Ini lebih tepat daripada TTL, karena data hanya berubah saat dipublikasikan.
 
-Cache saja tidak cukup untuk halaman yang **dibiarkan terbuka**. TTL hanya berlaku saat halaman dijalankan ulang, dan tanpa klik tidak ada yang menjalankannya. Karena itu kartu status dan tab Kesehatan data dibungkus `@st.fragment(run_every="60s")` (`dashboard/app.py:93`): hanya bagian itu yang dijalankan ulang setiap menit, sehingga status berubah menjadi kuning atau merah walaupun tidak ada yang menyentuh halaman.
+Hasilnya: buka pertama 3,7 detik, buka berikutnya 2,0 detik.
+
+Cache saja tidak cukup untuk halaman yang **dibiarkan terbuka**. TTL hanya berlaku saat halaman dijalankan ulang, dan tanpa klik tidak ada yang menjalankannya. Karena itu kartu status dan tab Kesehatan data dibungkus `@st.fragment(run_every="60s")` (`dashboard/app.py:107`): hanya bagian itu yang dijalankan ulang setiap menit, sehingga status berubah menjadi kuning atau merah walaupun tidak ada yang menyentuh halaman. Kalau bagian itu melihat ada publikasi yang lebih baru daripada data yang sedang tampil, **seluruh halaman** dijalankan ulang (`checked_health`, `dashboard/app.py:95`). Jadi status "segar" tidak pernah tampil di atas data lama.
 
 ### Konsep 4: Kesegaran data (*data freshness*)
 
@@ -762,12 +768,12 @@ File di `transform/analyses/` adalah SQL biasa yang memakai `ref()`, tapi **tida
 2. **Simulasikan data basi.** Matikan DAG `quake_bmkg_snapshot` (*pause*) selama 40 menit, lalu buka tab Kesehatan data. Status BMKG menjadi apa? Hidupkan lagi sesudahnya.
 3. **Uji gerbang kualitas.** Baca `src/quake/__main__.py:206-216`. Kalau satu tes dbt gagal, apa yang terjadi pada schema `published`? Apa yang dilihat pengguna dashboard?
 4. **Tulis query analisis sendiri.** Buat `transform/analyses/deepest_quakes.sql`: 10 gempa terdalam beserta provinsinya. Kompilasi dengan `dbt compile`, lalu jalankan SQL hasilnya.
-5. **Pertanyaan pikir:** kenapa TTL cache status kesehatan (60 detik) lebih pendek daripada TTL data gempa (300 detik)? Dan kenapa TTL saja tidak cukup untuk halaman yang dibiarkan terbuka?
+5. **Pertanyaan pikir:** kenapa status kesehatan memakai TTL 60 detik, sedangkan data gempa memakai kunci versi tanpa TTL? Dan kenapa cache saja tidak cukup untuk halaman yang dibiarkan terbuka?
 
 ### Pertanyaan wawancara (M4)
 
 **19. "Bagaimana kamu memastikan dashboard tidak menampilkan data yang salah?"**
-"Dashboard hanya membaca schema `published`. Setelah `dbt build` lolos semua 68 tes, marts disalin ke `published` dalam satu transaksi. Kalau ada tes gagal, penerbitan dibatalkan dan dashboard tetap menampilkan data terakhir yang lolos. Polanya write-audit-publish. Selain itu, tab Kesehatan data menampilkan kapan data terakhir diterbitkan dan berapa tes yang lolos."
+"Dashboard hanya membaca schema `published`. Setelah `dbt build` lolos semua tes penghalang (tes berstatus peringatan dilaporkan, tidak menghalangi), marts disalin ke `published` dalam satu transaksi. Kalau ada tes gagal, penerbitan dibatalkan dan dashboard tetap menampilkan data terakhir yang lolos. Polanya write-audit-publish. Selain itu, tab Kesehatan data menampilkan kapan data terakhir diterbitkan dan berapa tes yang lolos."
 
 **20. "Bagaimana pengguna tahu kalau pipelinenya berhenti?"**
 "Dashboard memeriksa kesegaran tiga bagian: snapshot BMKG, checkpoint USGS, dan waktu terbit terakhir. Batasnya diturunkan dari jadwal, misalnya BMKG terlambat kalau lebih dari 30 menit, karena jadwalnya tiap 10 menit. Status terburuk tampil di lapisan atas sebagai ikon dan teks. Pipeline yang diam-diam berhenti lebih berbahaya daripada yang error, karena dashboard tetap terlihat normal."

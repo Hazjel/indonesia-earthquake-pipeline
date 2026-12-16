@@ -31,9 +31,10 @@ st.set_page_config(page_title="Gempa Indonesia", page_icon="🌏", layout="wide"
 st.markdown("<style>.block-container {padding-top: 1.2rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
 
 
-@st.cache_data(ttl=300, show_spinner="Memuat data gempa…")
-def snapshot():
-    """Facts, province shapes and build info from one publication, cached together."""
+@st.cache_data(max_entries=2, show_spinner="Memuat data gempa…")
+def snapshot(version):
+    """Facts, province shapes and build info from one publication, cached together.
+    version: when the data was last published (from health()); a new publication = a new cache entry."""
     with psycopg.connect(DATABASE_URL) as conn:
         return d.load_snapshot(conn)
 
@@ -59,7 +60,8 @@ def wait_and_retry(message: str):
 
 
 try:
-    snap = snapshot()
+    version = health()["published"]
+    snap = snapshot(version)
 except psycopg.errors.UndefinedTable:  # schema `published` does not exist yet
     wait_and_retry("Data pertama sedang disiapkan oleh pipeline (unduh riwayat USGS lalu tes dbt; "
                    "pada instalasi baru bisa 10–20 menit). Halaman ini memeriksa lagi setiap 30 detik.")
@@ -90,10 +92,26 @@ k = d.kpis(df)
 monthly = d.monthly_counts(df, start, end)
 
 
+def checked_health():
+    """health() for the parts that refresh themselves. None if the database is unreachable. When data newer
+    than what this page shows has been published, the whole page reruns, so status and data stay in step."""
+    try:
+        status = health()
+    except psycopg.Error:
+        return None
+    if status["published"] != version:
+        st.rerun(scope="app")
+    return status
+
+
 @st.fragment(run_every="60s")
 def freshness_card():
     """Re-checked every minute, so a page left open turns yellow/red when the pipeline stops."""
-    status = health()
+    status = checked_health()
+    if status is None:
+        st.metric("Data terakhir masuk", "❔ Tidak diketahui", border=True)
+        st.caption("Database tidak bisa dihubungi; dicoba lagi setiap menit.")
+        return
     icon, word = d.STATUS[d.overall_freshness(status)]
     st.metric("Data terakhir masuk", f"{icon} {word}", border=True,
               help="Hijau: data BMKG dan USGS masuk sesuai jadwal. Kuning: terlambat. Merah: berhenti.")
@@ -155,7 +173,7 @@ with recent_col:
     st.subheader("Gempa terbaru")
     for _, q in d.latest(df).iterrows():
         felt = " · dirasakan" if q["has_felt_report"] else ""
-        st.markdown(f"**{d.magnitude_label(q)}**  \n{html.escape(d.location_label(q))}  \n"
+        st.markdown(f"**{html.escape(d.magnitude_label(q))}**  \n{html.escape(d.location_label(q))}  \n"
                     f"<span style='color:{INK_2}'>{d.wib_time(q['event_time_utc'])}{felt}</span>",
                     unsafe_allow_html=True)
     st.caption("Di berita, angka magnitudo biasa disebut 'SR'.")
@@ -264,7 +282,10 @@ with tab_list:
 @st.fragment(run_every="60s")
 def health_panel():
     """Re-checked every minute, like the card at the top."""
-    status, info = health(), snap["build"]
+    status, info = checked_health(), snap["build"]
+    if status is None:
+        st.warning("Database tidak bisa dihubungi; status dicoba lagi setiap menit.", icon="❔")
+        return
     parts = {"bmkg": ("Snapshot BMKG", "setiap 10 menit"), "usgs": ("Pemeriksaan USGS", "setiap jam"),
              "published": ("Publikasi data teruji", "setiap jam, setelah semua tes lolos")}
     h1, h2, h3 = st.columns(3)
@@ -276,7 +297,7 @@ def health_panel():
     if info:
         st.success(f"Data yang tampil berasal dari build dbt ini: {info['models']} model dibangun, "
                    f"{info['tests_passed']} tes kualitas lolos"
-                   + (f", {info['tests_warned']} peringatan" if info["tests_warned"] else "")
+                   + (f", {info['tests_warned']} tes peringatan perlu dilihat" if info["tests_warned"] else "")
                    + f" (dbt {info['dbt_version']}, {d.wib_time(info['published_at'])}).", icon="✅")
 
 
@@ -296,7 +317,8 @@ st.divider()
 st.caption(
     "Data: USGS Earthquake Hazards Program (FDSN) dan BMKG (Data Terbuka BMKG). "
     "Peta: geoBoundaries (© kontributor OpenStreetMap, ODbL), Natural Earth, latar peta © CARTO. "
-    f"Data di dashboard ini lolos semua tes kualitas; versi yang tampil dipublikasikan "
+    f"Data di dashboard ini lolos semua tes penghalang dbt (tes peringatan dilaporkan di tab Kesehatan data); "
+    f"versi yang tampil dipublikasikan "
     f"{d.wib_time(snap['build']['published_at']) if snap['build'] else '–'}. "
     f"Halaman dibuka {d.wib_time(datetime.now(UTC))}."
 )

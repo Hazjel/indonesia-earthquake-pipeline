@@ -126,10 +126,3 @@ def test_monthly_counts_cover_the_selected_period():
     assert monthly["label"].tolist() == ["Jun 2018", "Jul 2018", "Agu 2018", "Sep 2018", "Okt 2018"]
     assert monthly["count"].tolist() == [0, 0, 1, 0, 0]
 
-
-def test_snapshot_is_read_again_when_a_publish_lands_in_between(monkeypatch):
-    versions = iter(["v1", "v2", "v2", "v2"])  # v1 -> v2 during the first read, stable during the second
-    monkeypatch.setattr(d, "load_build_info", lambda conn: next(versions))
-    monkeypatch.setattr(d, "load_facts", lambda conn: "facts")
-    monkeypatch.setattr(d, "load_provinces", lambda conn: "shapes")
-    assert d.load_snapshot(None) == {"facts": "facts", "provinces": "shapes", "build": "v2"}

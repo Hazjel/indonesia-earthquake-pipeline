@@ -58,17 +58,19 @@ def load_build_info(conn: psycopg.Connection) -> dict | None:
 
 
 def load_snapshot(conn: psycopg.Connection) -> dict:
-    """Facts, province shapes and build info of one single publication.
+    """Facts, province shapes and build info of one single publication. Use a fresh connection.
 
-    `quake transform` replaces all published tables in one transaction. If that commit lands while we read,
-    build_info.published_at differs before and after, and we read again.
+    All three are read in one transaction, which keeps a share lock on every table it has read until the
+    end. `quake transform` replaces the published tables in one transaction too, in the order fact,
+    dimensions, ..., build_info. Reading in the same order means neither side can hold a table the other
+    is waiting for (no deadlock), and a publish can never land between two of our reads: either it
+    finished before our first read, or it waits until we are done.
     """
-    for _ in range(3):
-        before = load_build_info(conn)
-        snapshot = {"facts": load_facts(conn), "provinces": load_provinces(conn), "build": before}
-        if load_build_info(conn) == before:
-            return snapshot
-    raise RuntimeError("the data was republished during three reads in a row")
+    with conn.transaction():
+        facts = load_facts(conn)  # locks fct_earthquakes, then dim_province (as the publisher does)
+        provinces = load_provinces(conn)
+        build = load_build_info(conn)  # build_info last, as the publisher does
+    return {"facts": facts, "provinces": provinces, "build": build}
 
 
 def load_health(conn: psycopg.Connection) -> dict[str, datetime | None]:

@@ -7,6 +7,7 @@ fixture empties before and after every test (see conftest.py).
 import json
 import os
 import subprocess
+import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -236,3 +237,48 @@ def test_bmkg_health_counts_only_feeds_fetched_live(db, monkeypatch):
     assert dashboard.load_health(db)["bmkg"] is None  # one feed never delivered: not green
     cli.main(["reload"])  # replaying files is not a live snapshot
     assert state(db, "bmkg_autogempa_snapshot") is None
+
+
+def test_dashboard_reads_in_the_publishers_lock_order(db, test_db_url, monkeypatch, tmp_path):
+    """A reader waiting for a publish must hold no table the publisher still needs (else: deadlock)."""
+    import threading
+
+    from quake import dashboard
+
+    monkeypatch.setattr(cli, "MARTS_SCHEMA", "test_marts")
+    monkeypatch.setattr(cli, "PUBLISHED_TABLES", ("fct_earthquakes", "dim_province"))
+    db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
+    db.execute("""
+        create schema test_marts;
+        create table test_marts.fct_earthquakes as select 'x'::text as earthquake_id, now() as event_time_utc,
+            current_date as event_date_wib, 0.5 as lat, 0.5 as lon, 10.0 as depth_km, 'dangkal'::text as depth_class,
+            5.0 as magnitude, 'mb'::text as magnitude_type, 'sedang'::text as magnitude_class,
+            'USGS'::text as primary_source, true as in_usgs, false as in_bmkg, 'land'::text as location_type,
+            'ID-XX'::text as province_iso, null::text as country_name_id, false as has_felt_report,
+            null::text as felt_description, null::text as tsunami_potential, 5.0 as usgs_magnitude,
+            'mb'::text as usgs_magnitude_type, null::numeric as bmkg_magnitude,
+            null::numeric as source_time_diff_s, null::numeric as source_distance_km;
+        create table test_marts.dim_province as select 'ID-XX'::text as province_iso, 'X'::text as province_name,
+            'Jawa'::text as region, st_geomfromtext('POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))', 4326) as geom;
+    """)
+    db.commit()
+    target = write_build(tmp_path / "build", {"model.quake.x": "success", "test.quake.a": "pass"})
+    try:
+        cli.publish_marts(db, target)
+        result = {}
+        with psycopg.connect(test_db_url) as publisher, psycopg.connect(test_db_url) as reader:
+            publisher.execute("set lock_timeout = '5s'")
+            # The publisher has started: it holds the fact table (its first drop).
+            publisher.execute("lock table published.fct_earthquakes in access exclusive mode")
+            thread = threading.Thread(target=lambda: result.update(snap=dashboard.load_snapshot(reader)))
+            thread.start()
+            time.sleep(1)  # the reader is now waiting for the fact table
+            # ... and the publisher can still reach build_info, its last table: the reader holds nothing yet.
+            publisher.execute("lock table published.build_info in access exclusive mode")
+            publisher.rollback()
+            thread.join(timeout=10)
+        assert len(result["snap"]["facts"]) == 1 and result["snap"]["build"]["tests_passed"] == 1
+    finally:
+        db.rollback()
+        db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
+        db.commit()
