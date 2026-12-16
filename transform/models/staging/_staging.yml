@@ -1,0 +1,30 @@
+models:
+  - name: stg_usgs__events
+    description: One row per USGS event, renamed and typed, with a few fields from the original payload.
+    columns:
+      - name: usgs_event_id
+        data_tests: [unique, not_null]
+      - name: event_time_utc
+        data_tests: [not_null]
+      - name: is_large_ocean_event
+        description: USGS 'tsunami' flag. Marks large quakes in oceanic regions; it does not mean a tsunami occurred.
+
+  - name: stg_bmkg__events
+    description: One row per (BMKG feed, origin time), as collected from snapshots.
+    columns:
+      - name: feed
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [gempaterkini, gempadirasakan, autogempa]
+
+  - name: stg_geo__provinces
+    columns:
+      - name: province_iso
+        data_tests: [unique, not_null]
+
+  - name: stg_geo__countries
+    description: Countries other than Indonesia.
+    columns:
+      - name: country_code
+        data_tests: [unique, not_null]

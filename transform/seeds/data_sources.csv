@@ -1,0 +1,3 @@
+source_key,organization,dataset,url,attribution
+USGS,U.S. Geological Survey,FDSN Event Web Service,https://earthquake.usgs.gov/fdsnws/event/1/,"Credit USGS (U.S. Government data, public domain)"
+BMKG,Badan Meteorologi Klimatologi dan Geofisika,Data Terbuka BMKG (gempaterkini / gempadirasakan / autogempa),https://data.bmkg.go.id/,Credit BMKG as the source

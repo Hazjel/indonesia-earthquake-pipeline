@@ -16,9 +16,10 @@ from pathlib import Path
 import psycopg
 from psycopg.types.json import Jsonb
 
-from quake import bmkg, usgs
+from quake import bmkg, boundaries, usgs
 
 DDL = """
+create extension if not exists postgis;
 create schema if not exists raw;
 
 create table if not exists raw.usgs_events (
@@ -62,6 +63,53 @@ create table if not exists raw.ingest_state (
     value           timestamptz not null,
     set_at          timestamptz not null default now()
 );
+
+-- Reference maps (`quake boundaries`). Geometry in WGS84 lon/lat (SRID 4326), always MultiPolygon.
+create table if not exists raw.provinces (
+    iso_code        text primary key,
+    name            text not null,
+    shape_id        text not null,
+    geom            geometry(MultiPolygon, 4326) not null,
+    payload         jsonb not null,
+    source_file     text not null,
+    loaded_at       timestamptz not null default now()
+);
+
+create table if not exists raw.countries (
+    code            text primary key,
+    name            text not null,
+    name_id         text,
+    geom            geometry(MultiPolygon, 4326) not null,
+    payload         jsonb not null,
+    source_file     text not null,
+    loaded_at       timestamptz not null default now()
+);
+
+-- Spatial indexes: the transform step asks "which polygon contains / is nearest to this point?"
+create index if not exists provinces_geom_idx on raw.provinces using gist (geom);
+create index if not exists countries_geom_idx on raw.countries using gist (geom);
+"""
+
+# Simplified boundary files can contain self-intersections; ST_MakeValid repairs them so that
+# point-in-polygon and distance queries in the transform step give correct answers.
+_GEOM = "ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(%(geometry)s), 4326)), 3))"
+
+UPSERT_PROVINCE = f"""
+insert into raw.provinces (iso_code, name, shape_id, geom, payload, source_file)
+values (%(iso_code)s, %(name)s, %(shape_id)s, {_GEOM}, %(payload)s, %(source_file)s)
+on conflict (iso_code) do update set
+    name = excluded.name, shape_id = excluded.shape_id, geom = excluded.geom, payload = excluded.payload,
+    source_file = excluded.source_file, loaded_at = now()
+returning (xmax = 0) as inserted
+"""
+
+UPSERT_COUNTRY = f"""
+insert into raw.countries (code, name, name_id, geom, payload, source_file)
+values (%(code)s, %(name)s, %(name_id)s, {_GEOM}, %(payload)s, %(source_file)s)
+on conflict (code) do update set
+    name = excluded.name, name_id = excluded.name_id, geom = excluded.geom, payload = excluded.payload,
+    source_file = excluded.source_file, loaded_at = now()
+returning (xmax = 0) as inserted
 """
 
 # A revised USGS event replaces the stored row only if it is newer (`updated` went up).
@@ -160,6 +208,13 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
             # Not seen in practice; if it ever happens, fail loudly instead of losing one silently.
             raise ValueError(f"two events with the same origin time in {path.name}")
         rows = [{**e.model_dump(), "feed": feed, "payload": Jsonb(item)} for e, item in events]
+    elif source in ("geoboundaries", "naturalearth"):
+        sql, parse = (
+            (UPSERT_PROVINCE, boundaries.parse_provinces) if source == "geoboundaries"
+            else (UPSERT_COUNTRY, boundaries.parse_countries)
+        )
+        # payload keeps the feature's properties; the geometry goes into the PostGIS column
+        rows = [{**m.model_dump(), "geometry": json.dumps(m.geometry), "payload": Jsonb(p)} for m, p in parse(doc)]
     else:
         raise ValueError(f"unknown source directory: {path}")
     for row in rows:

@@ -4,6 +4,7 @@
     usgs      incremental: USGS events added or revised since the last successful run (last 30 days)
     usgs --full   same, over the whole history since 2016 (weekly), with its own checkpoint
     backfill  USGS history in yearly windows (default 2016-01-01 .. now)
+    boundaries    province polygons and neighbouring countries (reference maps, run once)
     reload    replay every file in data/raw into the raw tables
 """
 
@@ -16,7 +17,7 @@ from pathlib import Path
 import httpx
 import psycopg
 
-from quake import bmkg, raw, usgs
+from quake import bmkg, boundaries, raw, usgs
 
 DATA_DIR = Path(os.environ.get("QUAKE_DATA_DIR", "data/raw"))
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://quake:quake@localhost:5433/quake")
@@ -86,6 +87,7 @@ def main(argv: list[str] | None = None) -> None:
     backfill = sub.add_parser("backfill")
     backfill.add_argument("--start", type=utc, default=BASELINE_START)
     backfill.add_argument("--end", type=utc, default=None, help="default: now")
+    sub.add_parser("boundaries")
     sub.add_parser("reload")
     args = parser.parse_args(argv)
 
@@ -131,6 +133,12 @@ def main(argv: list[str] | None = None) -> None:
                     if raw.get_state(conn, name) is None:
                         raw.set_state(conn, name, now)
                 conn.commit()
+        elif args.command == "boundaries":
+            for source, name, url in (
+                ("geoboundaries", "idn-adm1", boundaries.PROVINCES_URL),
+                ("naturalearth", "admin0-50m", boundaries.COUNTRIES_URL),
+            ):
+                failed += not store(conn, source, name, boundaries.fetch(client, url))
         elif args.command == "reload":
             for path in sorted(DATA_DIR.glob("*/*/*.json")):  # <HHMMSS>_ prefix -> chronological within a day
                 failed += not load(conn, path, quarantine=False)

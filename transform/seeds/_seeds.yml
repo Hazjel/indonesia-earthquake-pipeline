@@ -1,0 +1,15 @@
+seeds:
+  - name: province_names
+    description: Indonesian name and island group for each ISO 3166-2 province code (34 provinces).
+    columns:
+      - name: iso_code
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_geo__provinces')
+                field: province_iso
+
+  - name: data_sources
+    description: The data sources and how to credit them.

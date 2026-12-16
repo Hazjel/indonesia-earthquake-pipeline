@@ -1,0 +1,14 @@
+# Connection settings, read from environment variables. The defaults match docker-compose.yml and are
+# local-development values, not secrets. Run dbt from this folder, or pass --profiles-dir transform.
+quake:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('POSTGRES_HOST', 'localhost') }}"
+      port: "{{ env_var('POSTGRES_PORT', '5433') | int }}"
+      user: "{{ env_var('POSTGRES_USER', 'quake') }}"
+      password: "{{ env_var('POSTGRES_PASSWORD', 'quake') }}"
+      dbname: "{{ env_var('POSTGRES_DB', 'quake') }}"
+      schema: analytics
+      threads: 4

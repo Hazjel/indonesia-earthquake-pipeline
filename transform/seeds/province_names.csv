@@ -1,0 +1,35 @@
+iso_code,province_name,region
+ID-AC,Aceh,Sumatera
+ID-SU,Sumatera Utara,Sumatera
+ID-SB,Sumatera Barat,Sumatera
+ID-RI,Riau,Sumatera
+ID-KR,Kepulauan Riau,Sumatera
+ID-JA,Jambi,Sumatera
+ID-SS,Sumatera Selatan,Sumatera
+ID-BB,Kepulauan Bangka Belitung,Sumatera
+ID-BE,Bengkulu,Sumatera
+ID-LA,Lampung,Sumatera
+ID-JK,DKI Jakarta,Jawa
+ID-JB,Jawa Barat,Jawa
+ID-BT,Banten,Jawa
+ID-JT,Jawa Tengah,Jawa
+ID-YO,DI Yogyakarta,Jawa
+ID-JI,Jawa Timur,Jawa
+ID-BA,Bali,Bali dan Nusa Tenggara
+ID-NB,Nusa Tenggara Barat,Bali dan Nusa Tenggara
+ID-NT,Nusa Tenggara Timur,Bali dan Nusa Tenggara
+ID-KB,Kalimantan Barat,Kalimantan
+ID-KT,Kalimantan Tengah,Kalimantan
+ID-KS,Kalimantan Selatan,Kalimantan
+ID-KI,Kalimantan Timur,Kalimantan
+ID-KU,Kalimantan Utara,Kalimantan
+ID-SA,Sulawesi Utara,Sulawesi
+ID-GO,Gorontalo,Sulawesi
+ID-ST,Sulawesi Tengah,Sulawesi
+ID-SR,Sulawesi Barat,Sulawesi
+ID-SN,Sulawesi Selatan,Sulawesi
+ID-SG,Sulawesi Tenggara,Sulawesi
+ID-MA,Maluku,Maluku
+ID-MU,Maluku Utara,Maluku
+ID-PA,Papua,Papua
+ID-PB,Papua Barat,Papua

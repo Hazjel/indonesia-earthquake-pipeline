@@ -11,7 +11,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 from matplotlib.patches import Arc, Circle, Ellipse, FancyArrowPatch, FancyBboxPatch, Polygon, Rectangle
 
-BUILT = {"extract": True, "load": True, "raw": True, "transform": False, "serve": False, "airflow": False, "ci": False}
+BUILT = {"extract": True, "load": True, "raw": True, "transform": True, "serve": False, "airflow": False, "ci": False}
 
 BLUE, ORANGE, GREEN, RED, GREY, DARK = "#2f6fab", "#d0812f", "#2e8b57", "#b03a2e", "#9a9a9a", "#333333"
 FILL = {BLUE: "#dbe7f3", ORANGE: "#f9e1c6", GREEN: "#d8efe0", RED: "#f6dcd9", GREY: "#f0f0f0", DARK: "#e6e6e6"}
@@ -150,6 +150,7 @@ text(97, 21.3, "data as received", size=10, color="#555")
 text(119, 21, "clean + province\n+ match sources", size=10, color="#555")
 text(141, 21, "star schema\nfor analysis", size=10, color="#555")
 text(97, 16, "23,905 USGS rows\n31 BMKG rows", size=9, color=ORANGE, weight="bold")
+text(141, 16, "23,915 earthquakes\n75 dbt checks pass", size=9, color=c_t, weight="bold")
 tag(130, 64.5, BUILT["transform"])
 text(130, 61, "TRANSFORM", size=17, color=c_t, weight="bold")
 text(130, 57.5, "dbt (SQL) + tests", size=10.5, color="#555")
@@ -167,7 +168,9 @@ text(168.5, 61, "SERVE", size=17, color=c, weight="bold")
 text(2, 5, "CI: GitHub Actions runs pytest + dbt build on every commit", size=10.5, ha="left",
      color=DARK if BUILT["ci"] else GREY)
 tag(68, 5, BUILT["ci"])
-text(178, 5, "Data: USGS Earthquake Hazards Program · BMKG", size=10, ha="right", color="#555", style="italic")
+text(178, 6.2, "Data: USGS Earthquake Hazards Program · BMKG", size=10, ha="right", color="#555", style="italic")
+text(178, 3.4, "Maps: geoBoundaries (© OpenStreetMap contributors, ODbL) · Natural Earth", size=9, ha="right",
+     color="#555", style="italic")
 
 out = Path(__file__).parent / "img" / "pipeline.png"
 out.parent.mkdir(exist_ok=True)

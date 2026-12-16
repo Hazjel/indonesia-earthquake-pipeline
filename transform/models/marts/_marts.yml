@@ -1,0 +1,81 @@
+models:
+  - name: fct_earthquakes
+    description: >
+      One row per earthquake around Indonesia since 2016. USGS and BMKG records of the same quake are
+      merged; magnitude, time and location come from BMKG when BMKG has the quake, otherwise from USGS.
+      Both catalogues' magnitudes are kept; nothing is converted to the Richter scale.
+    columns:
+      - name: earthquake_id
+        description: USGS event id, or 'bmkg-<UTC time>' for quakes only BMKG recorded.
+        data_tests: [unique, not_null]
+      - name: usgs_event_id
+        data_tests: [unique]
+      - name: bmkg_event_id
+        data_tests: [unique]
+      - name: event_time_utc
+        data_tests: [not_null]
+      - name: event_date_wib
+        description: Date of the quake in WIB (UTC+7).
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+      - name: primary_source
+        description: Catalogue the primary magnitude, time and location come from.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_source')
+                field: source_key
+      - name: location_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [land, sea, foreign, open_ocean]
+      - name: province_iso
+        description: Set for 'land' and 'sea' quakes only.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_province')
+                field: province_iso
+      - name: depth_class
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [dangkal, menengah, dalam]
+      - name: magnitude_class
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [mikro, minor, ringan, sedang, kuat, besar, sangat besar]
+      - name: is_large_ocean_event
+        description: USGS 'tsunami' flag (large quake in an oceanic region), not a record of an actual tsunami.
+
+  - name: dim_province
+    description: The 34 provinces of the 2017 boundaries (Indonesia has 38 since 2022; see the guide).
+    columns:
+      - name: province_iso
+        data_tests: [unique, not_null]
+      - name: province_name
+        data_tests: [unique, not_null]
+
+  - name: dim_date
+    description: One row per day in WIB.
+    columns:
+      - name: date_day
+        data_tests: [unique, not_null]
+
+  - name: dim_source
+    columns:
+      - name: source_key
+        data_tests:
+          - unique
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [USGS, BMKG]

@@ -1,0 +1,37 @@
+-- Pairs of USGS and BMKG records that describe the same quake. There is no shared id, so:
+--   origin times at most var('match_max_seconds') apart, epicentres at most var('match_max_km') apart.
+-- On 2026-12-16 the 17 real matches were all within 6 s and 39 km, and the unmatched BMKG quakes
+-- had no USGS event at all within 10 minutes, so the limits sit far from both groups.
+-- One-to-one: a pair is kept when each side is the other's closest candidate (time first, then distance).
+with candidates as (
+    select
+        b.bmkg_event_id,
+        u.usgs_event_id,
+        abs(extract(epoch from u.event_time_utc - b.event_time_utc))                     as time_diff_s,
+        st_distance(
+            st_makepoint(b.lon, b.lat)::geography,
+            st_makepoint(u.lon, u.lat)::geography
+        ) / 1000                                                                          as distance_km
+    from {{ ref('int_bmkg__events') }} as b
+    join {{ ref('stg_usgs__events') }} as u
+        on  u.event_type = 'earthquake'
+        and u.event_time_utc between b.event_time_utc - make_interval(secs => {{ var('match_max_seconds') }})
+                                 and b.event_time_utc + make_interval(secs => {{ var('match_max_seconds') }})
+    where st_dwithin(
+        st_makepoint(b.lon, b.lat)::geography,
+        st_makepoint(u.lon, u.lat)::geography,
+        {{ var('match_max_km') }} * 1000
+    )
+),
+
+ranked as (
+    select
+        *,
+        row_number() over (partition by bmkg_event_id order by time_diff_s, distance_km) as rank_for_bmkg,
+        row_number() over (partition by usgs_event_id order by time_diff_s, distance_km) as rank_for_usgs
+    from candidates
+)
+
+select bmkg_event_id, usgs_event_id, time_diff_s, distance_km
+from ranked
+where rank_for_bmkg = 1 and rank_for_usgs = 1

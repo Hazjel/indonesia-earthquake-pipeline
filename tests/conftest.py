@@ -34,7 +34,7 @@ def test_db_url():
 
 
 def empty_tables(conn):
-    conn.execute("truncate raw.usgs_events, raw.bmkg_events, raw.ingest_state")
+    conn.execute("truncate raw.usgs_events, raw.bmkg_events, raw.ingest_state, raw.provinces, raw.countries")
     conn.commit()
 
 

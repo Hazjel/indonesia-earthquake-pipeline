@@ -1,0 +1,42 @@
+models:
+  - name: int_bmkg__events
+    description: One row per BMKG quake, merged across the feeds that published it.
+    columns:
+      - name: bmkg_event_id
+        data_tests: [unique, not_null]
+      - name: event_time_utc
+        data_tests: [unique, not_null]
+
+  - name: int_usgs_bmkg__matches
+    description: >
+      USGS and BMKG records of the same quake (origin times within var('match_max_seconds'),
+      epicentres within var('match_max_km')). One-to-one.
+    columns:
+      - name: bmkg_event_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('int_bmkg__events')
+                field: bmkg_event_id
+      - name: usgs_event_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_usgs__events')
+                field: usgs_event_id
+
+  - name: int_earthquakes__unified
+    description: One row per earthquake from either catalogue; BMKG values first when BMKG has it.
+    columns:
+      - name: earthquake_id
+        data_tests: [unique, not_null]
+
+  - name: int_earthquakes__located
+    description: Unified earthquakes with location type, province and distance to land.
+    columns:
+      - name: earthquake_id
+        data_tests: [unique, not_null]

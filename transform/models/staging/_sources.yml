@@ -1,0 +1,22 @@
+sources:
+  - name: raw
+    description: Loaded by the Python ingestion (`uv run quake ...`). Never edited by dbt.
+    schema: raw
+    tables:
+      - name: usgs_events
+        description: One row per USGS event id; revised in place when USGS updates the event.
+        columns:
+          - name: event_id
+            data_tests: [unique, not_null]
+      - name: bmkg_events
+        description: One row per (BMKG feed, origin time); built up from snapshots.
+      - name: provinces
+        description: geoBoundaries IDN ADM1, 34 provinces (2017 boundaries, OpenStreetMap / ODbL).
+        columns:
+          - name: iso_code
+            data_tests: [unique, not_null]
+      - name: countries
+        description: Natural Earth 1:50m admin-0 countries (public domain).
+        columns:
+          - name: code
+            data_tests: [unique, not_null]

@@ -1,0 +1,56 @@
+-- One row per earthquake (USGS and BMKG records of the same quake are merged into one row).
+-- Grain: earthquake. Keys: province_iso -> dim_province, event_date_wib -> dim_date,
+-- primary_source -> dim_source.
+select
+    earthquake_id,
+    usgs_event_id,
+    bmkg_event_id,
+    usgs_event_id is not null                                   as in_usgs,
+    bmkg_event_id is not null                                   as in_bmkg,
+    primary_source,
+
+    event_time_utc,
+    (event_time_utc at time zone 'Asia/Jakarta')::date          as event_date_wib,
+
+    lat,
+    lon,
+    point                                                       as geom,
+    depth_km,
+    case
+        when depth_km < 70  then 'dangkal'      -- shallow: usually the most damaging
+        when depth_km < 300 then 'menengah'
+        when depth_km >= 300 then 'dalam'
+    end                                                         as depth_class,
+
+    magnitude,                                                  -- BMKG's when available, else USGS's
+    magnitude_type,                                             -- null for BMKG (not published)
+    case
+        when magnitude >= 8 then 'sangat besar'
+        when magnitude >= 7 then 'besar'
+        when magnitude >= 6 then 'kuat'
+        when magnitude >= 5 then 'sedang'
+        when magnitude >= 4 then 'ringan'
+        when magnitude >= 3 then 'minor'
+        when magnitude is not null then 'mikro'
+    end                                                         as magnitude_class,  -- USGS classes, Indonesian labels
+    usgs_magnitude,
+    usgs_magnitude_type,
+    bmkg_magnitude,
+    bmkg_magnitude - usgs_magnitude                             as magnitude_diff_bmkg_minus_usgs,
+    source_time_diff_s,
+    source_distance_km,
+
+    location_type,
+    province_iso,
+    country_code,
+    round(distance_to_land_km::numeric, 1)                      as distance_to_land_km,
+
+    felt_description is not null or coalesce(felt_reports, 0) > 0 as is_felt,
+    felt_description,
+    felt_reports,
+    tsunami_potential,
+    is_large_ocean_event,
+    pager_alert,
+    bmkg_region_description,
+    usgs_place
+from {{ ref('int_earthquakes__located') }}

@@ -55,7 +55,7 @@ Cara membacanya, dari kiri ke kanan:
 | Tahap | Isi | Status |
 |---|---|---|
 | M1 | Ingestion BMKG + USGS ke lapisan raw | ✅ selesai |
-| M2 | Warehouse (PostGIS) + model dbt + tes dbt | belum |
+| M2 | Warehouse (PostGIS) + model dbt + tes dbt | ✅ selesai |
 | M3 | Orkestrasi dengan Apache Airflow | belum |
 | M4 | Dashboard + data quality | belum |
 | M5 | README portfolio + CI | belum |
@@ -286,6 +286,179 @@ Pertanyaan lanjutan yang mungkin muncul:
 - "Kalau jam server beda?" Ada tumpang tindih 1 jam. Selisih lebih dari itu adalah keterbatasan yang sudah ditulis.
 
 *(Pertanyaan untuk M2–M5 akan ditambahkan setelah tahap itu selesai, sehingga totalnya 15–20.)*
+
+---
+
+## M2: Warehouse, dbt, dan skema bintang
+
+### Apa yang dibangun
+
+| File / folder | Isi |
+|---|---|
+| `src/quake/boundaries.py` | Pemuat peta: 34 provinsi (geoBoundaries) dan batas negara (Natural Earth), dengan pola yang sama seperti M1 |
+| `transform/` | Proyek **dbt**: semua transformasi ditulis sebagai file SQL |
+| `transform/models/staging/` | Satu view bersih per sumber (`stg_*`) |
+| `transform/models/intermediate/` | Gabung feed BMKG, cocokkan USGS ↔ BMKG, satukan, tentukan lokasi (`int_*`) |
+| `transform/models/marts/` | Skema bintang: `fct_earthquakes` + `dim_province`, `dim_date`, `dim_source` |
+| `transform/seeds/` | Tabel kecil buatan sendiri (CSV): nama provinsi Indonesia dan daftar sumber data |
+| `transform/tests/` | Tes khusus untuk aturan bisnis |
+
+### Cara menjalankan
+
+```bash
+uv run quake boundaries                                # sekali saja: muat peta provinsi dan negara
+cd transform
+uv run dbt build --profiles-dir .                      # bangun semua model + jalankan semua tes (±3 menit)
+uv run dbt docs generate --profiles-dir .              # buat dokumentasi + diagram lineage
+uv run dbt docs serve --profiles-dir . --port 8081     # buka http://localhost:8081
+```
+
+Hasil saat dibangun (17 Des 2026): `dbt build` **75 dari 75 lolos**, dan `fct_earthquakes` berisi **23.915 gempa**.
+
+### Konsep 1: Tiga lapisan transformasi
+
+Kalau dibandingkan dengan pandas yang sudah Anda kuasai:
+
+| Lapisan | Mirip di pandas | Isinya di proyek ini |
+|---|---|---|
+| **staging** (`stg_`) | `rename`, `astype` | Nama kolom dirapikan, kolom tambahan diambil dari `payload`. Satu view per sumber, belum ada logika bisnis |
+| **intermediate** (`int_`) | `drop_duplicates`, `merge` | Feed BMKG digabung, USGS ↔ BMKG dicocokkan, lokasi ditentukan |
+| **marts** | tabel akhir siap `groupby` | Skema bintang yang dibaca dashboard |
+
+Kenapa dipisah? Setiap lapisan punya satu tugas. Kalau angka di dashboard aneh, Anda bisa menelusuri ke belakang lapisan demi lapisan sampai ketemu sumbernya.
+
+### Konsep 2: Apa itu dbt?
+
+dbt adalah alat untuk **menulis transformasi sebagai kumpulan file `SELECT`**. dbt yang mengurus sisanya:
+- **Urutan.** Model memanggil model lain dengan `{{ ref('nama_model') }}`, dan tabel mentah dengan `{{ source('raw', 'usgs_events') }}`. Dari situ dbt tahu urutan pembangunannya. Ini disebut **DAG** (konsep yang sama nanti dipakai Airflow di M3).
+- **Pembuatan tabel.** Anda hanya menulis `SELECT`, dan dbt yang membuat `CREATE TABLE`/`VIEW`. Staging dibuat sebagai *view* (ringan, selalu segar), sedangkan intermediate dan marts sebagai *table* karena perhitungannya berat (`transform/dbt_project.yml`).
+- **Tes dan dokumentasi.** Ditulis di file `.yml` di samping modelnya.
+- **Lineage.** `dbt docs` menggambar diagram dari tabel raw sampai mart.
+
+Aturan yang bisa diubah, misalnya batas pencocokan, ditulis sebagai `vars` di `transform/dbt_project.yml`, bukan angka yang tersebar di SQL.
+
+### Konsep 3: Skema bintang (*star schema*)
+
+```
+        dim_province          dim_date
+              \                 /
+               fct_earthquakes
+                      |
+                  dim_source
+```
+
+- **Tabel fakta** (`fct_`) berisi **kejadian yang diukur**: satu baris per gempa, dengan angka seperti magnitudo dan kedalaman.
+- **Tabel dimensi** (`dim_`) berisi **konteks untuk mengelompokkan**: provinsi (nama, pulau, luas), tanggal (bulan, tahun, nama bulan Indonesia), dan sumber data.
+
+Hal pertama yang harus diputuskan adalah **grain**: satu baris di tabel fakta mewakili apa? Di proyek ini **satu gempa**. Gempa yang tercatat di USGS dan BMKG digabung menjadi satu baris, supaya tidak terhitung dua kali.
+
+Dengan bentuk ini, pertanyaan "berapa gempa M5+ per provinsi per bulan?" cukup dijawab dengan `JOIN` + `GROUP BY` yang sederhana.
+
+Tanggal di `dim_date` memakai **WIB**, karena laporan di Indonesia memakai tanggal lokal. Waktu aslinya tetap disimpan dalam UTC (`event_time_utc`).
+
+### Konsep 4: Tes data di dbt
+
+Ada dua jenis tes, dan semuanya berjalan otomatis setiap `dbt build`:
+
+**Tes bawaan** (ditulis di `.yml`):
+- `unique` / `not_null`: setiap gempa punya ID, dan tidak ada yang ganda;
+- `relationships`: setiap `province_iso` di tabel fakta memang ada di `dim_province`;
+- `accepted_values`: `location_type` hanya boleh `land`, `sea`, `foreign`, atau `open_ocean`.
+
+**Tes khusus** (`transform/tests/*.sql`): sebuah query yang **mencari baris yang salah**. Kalau hasilnya kosong, tes lolos. Contohnya:
+- setiap gempa BMKG muncul **tepat satu kali** di tabel fakta (tidak hilang, tidak ganda saat digabung);
+- magnitudo di antara −1 dan 10, posisi di dalam kotak wilayah. Nilai di luar itu berarti ada salah parsing;
+- harus ada tepat **34 provinsi**. `JOIN` dengan nama provinsi akan **diam-diam membuang** provinsi yang kodenya tidak cocok, dan tes inilah yang menangkapnya;
+- tidak ada gempa USGS yang tersimpan dengan dua ID berbeda.
+
+Kalau satu tes gagal, model yang bergantung padanya **tidak dibangun**, sehingga data rusak tidak sampai ke dashboard.
+
+### Konsep 5: Mencocokkan USGS ↔ BMKG (*entity matching*)
+
+Tidak ada ID bersama. Jadi aturannya adalah **"gempa yang sama kalau waktunya dekat dan lokasinya dekat"** (`transform/models/intermediate/int_usgs_bmkg__matches.sql`).
+
+Batasnya **ditentukan dari data, bukan ditebak**. Pada 16 Des 2026:
+
+| Kelompok | Selisih waktu | Jarak |
+|---|---|---|
+| 17 gempa BMKG yang punya pasangan USGS | 0,4–5,8 detik | 4–39 km |
+| 11 gempa BMKG lainnya (M 2,6–3,8) | tidak ada gempa USGS dalam ±10 menit | – |
+
+Karena dua kelompok itu terpisah sangat jauh, batas **±60 detik dan ≤ 100 km** aman. Aturan tambahan: **satu-lawan-satu**. Setiap gempa hanya boleh punya satu pasangan, yaitu kandidat terdekat di kedua arah.
+
+Temuan menarik:
+- magnitudo BMKG **rata-rata 0,19 lebih tinggi** daripada USGS untuk gempa yang sama (maksimum selisih 0,6);
+- gempa kecil yang dirasakan warga sering **hanya** tercatat di BMKG.
+
+### Konsep 6: Spatial join, atau "gempa ini di provinsi mana?"
+
+Data gempa hanya punya koordinat. Nama provinsinya didapat dari **peta batas provinsi** di PostGIS (`transform/models/intermediate/int_earthquakes__located.sql`). Masalahnya, **84% gempa terjadi di laut**, di luar poligon provinsi mana pun. Aturannya:
+
+| Kondisi | `location_type` | Provinsi |
+|---|---|---|
+| Di dalam poligon provinsi | `land` | provinsi itu |
+| Di daratan negara lain, atau di laut tapi lebih dekat ke negara lain | `foreign` | – (diisi kode negara) |
+| Di laut, daratan terdekat adalah Indonesia, ≤ 370 km | `sea` | provinsi terdekat |
+| Lebih dari 370 km dari daratan mana pun | `open_ocean` | – |
+
+Angka 370 km = **200 mil laut**, yaitu lebar zona ekonomi eksklusif. Hasilnya: 78% `sea`, 16% `land`, 6% `foreign`, dan 0,1% `open_ocean`. Provinsi dengan gempa terbanyak adalah Maluku, Maluku Utara, dan Sulawesi Utara, yang berada di sekitar Laut Maluku, salah satu zona tektonik paling aktif di dunia.
+
+Catatan jujur:
+- Peta terbuka yang tersedia masih **34 provinsi (batas 2017)**. Sejak 2022 Indonesia punya 38 provinsi karena Papua dimekarkan. Gempa di Papua Selatan, Papua Tengah, Papua Pegunungan, dan Papua Barat Daya masih tercatat sebagai "Papua" atau "Papua Barat".
+- Aturan "lebih dekat ke negara lain" hanya perkiraan batas laut, bukan garis batas resmi. Contohnya, gempa jauh di selatan Jawa yang lebih dekat ke Pulau Christmas tercatat sebagai `foreign` (wilayah Australia).
+
+### Konsep 7: SCD (*Slowly Changing Dimension*)
+
+Dimensi juga bisa berubah, hanya saja pelan. Contoh nyatanya ada di proyek ini: **pemekaran Papua tahun 2022**. Ada beberapa cara menanganinya:
+
+| Tipe | Caranya | Akibatnya |
+|---|---|---|
+| **SCD tipe 1** | Timpa data lama dengan data baru | Riwayat hilang. Semua gempa, termasuk tahun 2016, ikut masuk ke provinsi baru |
+| **SCD tipe 2** | Simpan **dua versi** baris, masing-masing dengan `valid_from` dan `valid_to` | Gempa 2018 masuk ke "Papua (lama)", gempa 2023 masuk ke "Papua Tengah". Riwayat terjaga |
+
+Di proyek ini `dim_province` hanya punya satu versi (batas 2017), karena peta 38 provinsi yang terbuka belum ditemukan. Kalau nanti ada, cara yang benar adalah **SCD tipe 2**. Ini jawaban yang bagus untuk pertanyaan wawancara tentang SCD.
+
+### Konsep 8: Performa, dari lebih dari 10 menit menjadi 99 detik
+
+Versi pertama model lokasi tidak selesai setelah 10 menit. Saya cari penyebabnya dengan melihat **query mana yang sedang berjalan** di `pg_stat_activity`. Ada tiga masalah:
+1. Jarak setiap gempa dihitung ke **241 negara di seluruh dunia**, padahal yang relevan hanya tetangga Indonesia.
+2. Jarak juga dihitung untuk gempa di daratan, padahal lokasinya sudah pasti.
+3. Tabel poligon dibungkus CTE yang dipakai dua kali. PostgreSQL lalu menyimpannya sebagai tabel sementara, sehingga **indeks spasial tidak terpakai**.
+
+Setelah diperbaiki: 99 detik. Pelajarannya, query yang lambat hampir selalu karena **terlalu banyak pekerjaan yang tidak perlu**. Kurangi pekerjaannya dulu, baru cari cara lain.
+
+### Latihan M2
+
+1. **Lihat lineage.** Jalankan `dbt docs generate` lalu `dbt docs serve` (perintah di atas), buka `fct_earthquakes`, dan klik ikon lineage. Telusuri dari `raw.usgs_events` sampai `fct_earthquakes`.
+2. **Jawab pertanyaan bisnis dengan SQL.** Berapa gempa M5+ per pulau (`region`) per tahun?
+   ```sql
+   select p.region, d.year, count(*)
+   from analytics_marts.fct_earthquakes f
+   join analytics_marts.dim_province p using (province_iso)
+   join analytics_marts.dim_date d on d.date_day = f.event_date_wib
+   where f.magnitude >= 5
+   group by 1, 2 order by 1, 2;
+   ```
+3. **Rusak seed-nya.** Di `transform/seeds/province_names.csv`, ubah `ID-BA` menjadi `ID-XX`, lalu jalankan `uv run dbt build --profiles-dir .`. Tes mana yang gagal? Kenapa tanpa tes itu Bali akan **hilang diam-diam** dari `dim_province`? Kembalikan dengan `git checkout transform/seeds`.
+4. **Ubah aturan.** Di `transform/dbt_project.yml`, ubah `match_max_seconds` menjadi `1`, lalu build ulang. Berapa pasangan USGS ↔ BMKG yang tersisa? (Hitung dengan `select count(*) from analytics_intermediate.int_usgs_bmkg__matches`.) Kembalikan ke 60.
+5. **Pertanyaan pikir:** kenapa grain tabel fakta adalah "satu gempa", bukan "satu catatan per sumber"? Apa yang salah kalau gempa yang tercatat di USGS dan BMKG dihitung dua kali?
+
+### Pertanyaan wawancara (M2)
+
+**10. "Jelaskan model datamu."**
+"Saya memakai skema bintang. Tabel fakta `fct_earthquakes` punya grain satu gempa: catatan USGS dan BMKG untuk gempa yang sama digabung. Dimensinya provinsi, tanggal (dalam WIB), dan sumber data. Transformasinya bertingkat di dbt: staging untuk merapikan, intermediate untuk menggabung dan mencocokkan, marts untuk tabel akhir."
+
+**11. "Bagaimana kamu menjamin mutu data?"**
+"Ada 75 pemeriksaan di setiap `dbt build`. Tes bawaan memeriksa keunikan, nilai kosong, relasi antar-tabel, dan nilai yang diizinkan. Tes khusus memeriksa aturan bisnis, misalnya setiap gempa BMKG muncul tepat sekali setelah digabung, dan jumlah provinsi tepat 34 supaya `JOIN` tidak diam-diam membuang data. Kalau satu tes gagal, model sesudahnya tidak dibangun."
+
+**12. "Bagaimana mencocokkan data dari dua sumber tanpa ID bersama?"**
+"Dengan aturan jendela waktu dan jarak. Saya tentukan batasnya dari data: pasangan yang benar berselisih paling jauh 6 detik dan 39 km, sedangkan yang tidak punya pasangan tidak punya kandidat dalam 10 menit. Jadi batas 60 detik dan 100 km aman. Pencocokannya satu-lawan-satu, dan ada tes yang memastikan tidak ada pasangan ganda."
+
+**13. "Apa itu SCD?"**
+"Slowly Changing Dimension, yaitu dimensi yang berubah pelan-pelan. Contoh di proyek saya: Papua dimekarkan tahun 2022. Dengan SCD tipe 1, data lama ditimpa dan riwayat hilang. Dengan SCD tipe 2, kedua versi disimpan dengan tanggal berlaku, jadi gempa 2018 tetap masuk provinsi lama. Proyek saya masih memakai batas 2017 karena belum ada peta 38 provinsi yang terbuka, dan itu saya tulis sebagai keterbatasan."
+
+**14. "Pernah menangani query yang lambat?"**
+"Pernah. Model spatial join saya tidak selesai dalam 10 menit. Saya lihat `pg_stat_activity` untuk tahu query mana yang macet. Ternyata jarak dihitung ke 241 negara, juga untuk gempa di darat, dan indeks spasialnya tidak terpakai karena CTE. Setelah pekerjaan yang tidak perlu dibuang, waktunya turun ke 99 detik."
 
 ---
 

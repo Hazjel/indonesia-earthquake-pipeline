@@ -1,0 +1,34 @@
+name: quake
+version: "1.0.0"
+profile: quake
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+analysis-paths: ["analyses"]
+macro-paths: ["macros"]
+clean-targets: ["target", "dbt_packages"]
+
+# Tunable rules, chosen from the data (see docs/PANDUAN-BELAJAR.md, M2).
+vars:
+  start_date: "2016-01-01"     # first day of the history (dim_date)
+  match_max_seconds: 60        # USGS and BMKG record the same quake: origin times this close...
+  match_max_km: 100            # ...and epicentres this close (observed: <= 6 s and <= 39 km)
+  offshore_max_km: 370         # a sea quake gets the nearest province within 200 nautical miles
+
+# Schemas are created as <target schema>_<folder>, e.g. analytics_staging, analytics_marts.
+models:
+  quake:
+    staging:
+      +schema: staging
+      +materialized: view        # thin, always-fresh views over raw
+    intermediate:
+      +schema: intermediate
+      +materialized: table       # spatial joins and matching are heavy: compute once per run
+    marts:
+      +schema: marts
+      +materialized: table       # what the dashboard reads
+
+seeds:
+  quake:
+    +schema: seeds

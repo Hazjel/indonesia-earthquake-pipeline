@@ -8,3 +8,4 @@ logs/
 target/
 dbt_packages/
 .pytest_cache/
+.user.yml
