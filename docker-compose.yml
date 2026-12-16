@@ -1,7 +1,7 @@
 # `docker compose up -d` starts the warehouse and Airflow, which then runs the whole pipeline:
 # setup once (maps, USGS history, dbt), BMKG every 10 minutes, USGS every hour, a full USGS check weekly.
 # Airflow web UI: http://localhost:8080 (user airflow / password airflow, local development only).
-# On Linux, run `echo "AIRFLOW_UID=$(id -u)" > .env` once, so Airflow can write data/raw and transform/target
+# On Linux, add the line AIRFLOW_UID=<output of `id -u`> to .env once, so Airflow can write data/raw and transform/target
 # in your checkout (Docker Desktop on Windows/macOS does not need it).
 #
 # Based on the official Airflow docker-compose (apache/airflow 3.4.1), slimmed down: LocalExecutor

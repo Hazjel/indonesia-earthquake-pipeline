@@ -18,11 +18,13 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 from quake import bmkg, boundaries, raw, usgs
 
@@ -43,6 +45,9 @@ DATA_ERRORS = (ValueError,)
 # exits with 99 as skipped, not failed, so the regular DAGs simply wait for the setup DAG.
 NOT_READY = 99
 WAREHOUSE_LOCK = 20261216  # any fixed number; every `quake` command holds this advisory lock while it runs
+# How long a BMKG snapshot waits for the lock before giving up (exit 99 = skipped). The next snapshot is
+# 10 minutes away, so waiting out a 6-minute full rebuild is fine, but it must never use up its timeout.
+BMKG_LOCK_WAIT = timedelta(minutes=5)
 TRANSFORM_DIR = Path(__file__).resolve().parents[2] / "transform"
 
 log = logging.getLogger("quake")
@@ -78,19 +83,50 @@ def store(conn, source: str, name: str, body: bytes) -> bool:
     return load(conn, raw.land(DATA_DIR, source, name, body), quarantine=True)
 
 
-def lock_warehouse(conn) -> None:
-    """Hold the warehouse lock for the rest of this session (released when the connection closes)."""
-    if not conn.execute("select pg_try_advisory_lock(%s)", [WAREHOUSE_LOCK]).fetchone()[0]:
-        log.info("another pipeline step is using the warehouse; waiting until it finishes")
+def lock_warehouse(conn, max_wait: timedelta | None = None) -> bool:
+    """Hold the warehouse lock for the rest of this session (released when the connection closes).
+
+    Waits until the lock is free, or at most max_wait; returns False if it gave up.
+    """
+    def try_lock():
+        return conn.execute("select pg_try_advisory_lock(%s)", [WAREHOUSE_LOCK]).fetchone()[0]
+
+    if try_lock():
+        return True
+    log.info("another pipeline step is using the warehouse; waiting until it finishes")
+    if max_wait is None:
         conn.execute("select pg_advisory_lock(%s)", [WAREHOUSE_LOCK])
+        return True
+    deadline = time.monotonic() + max_wait.total_seconds()
+    while time.monotonic() < deadline:
+        time.sleep(5)
+        if try_lock():
+            return True
+    return False
 
 
 def run_dbt(full_refresh: bool) -> int:
+    """dbt build against the same database the lock was taken in.
+
+    The connection settings for dbt (transform/profiles.yml reads POSTGRES_*) are derived from DATABASE_URL,
+    so the lock and the build can never point at two different databases.
+    Limitation: dbt runs as a child process. Stopping the task normally (Airflow, Ctrl+C) stops both; killing
+    only this wrapper with `kill -9` would release the lock while dbt keeps running.
+    """
     dbt = shutil.which("dbt", path=str(Path(sys.executable).parent))  # dbt from this same virtualenv
     if dbt is None:
         raise SystemExit(f"dbt not found next to {sys.executable}; install the project with `uv sync`")
+    target = conninfo_to_dict(DATABASE_URL)
+    env = {
+        **os.environ,
+        "POSTGRES_HOST": target.get("host", "localhost"),
+        "POSTGRES_PORT": str(target.get("port", 5432)),
+        "POSTGRES_USER": target.get("user", ""),
+        "POSTGRES_PASSWORD": target.get("password", ""),
+        "POSTGRES_DB": target.get("dbname", ""),
+    }
     command = [dbt, "build", "--profiles-dir", "."] + (["--full-refresh"] if full_refresh else [])
-    return subprocess.run(command, cwd=TRANSFORM_DIR).returncode
+    return subprocess.run(command, cwd=TRANSFORM_DIR, env=env).returncode
 
 
 def run_usgs(conn, client, start: datetime, end: datetime, updated_after: datetime | None = None) -> None:
@@ -134,7 +170,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     failed = 0
     with client, psycopg.connect(DATABASE_URL) as conn:
-        lock_warehouse(conn)
+        if not lock_warehouse(conn, max_wait=BMKG_LOCK_WAIT if args.command == "bmkg" else None):
+            log.warning("warehouse still busy after %s: skipping this BMKG snapshot", BMKG_LOCK_WAIT)
+            raise SystemExit(NOT_READY)
+        now = datetime.now(UTC)  # after the lock: time spent waiting must not shift the USGS cut-off
         raw.ensure_schema(conn)
         conn.commit()
         if args.command == "transform":

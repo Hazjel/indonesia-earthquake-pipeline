@@ -6,7 +6,7 @@ fixture empties before and after every test (see conftest.py).
 
 import json
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import psycopg
@@ -115,8 +115,8 @@ def test_warehouse_lock_keeps_a_second_session_out(db, test_db_url):
 def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_url, monkeypatch):
     seen = {}
 
-    def fake_dbt(command, cwd):
-        seen.update(command=command, cwd=cwd, lock_free=lock_is_free(test_db_url))
+    def fake_dbt(command, cwd, env):
+        seen.update(command=command, cwd=cwd, env=env, lock_free=lock_is_free(test_db_url))
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(cli.subprocess, "run", fake_dbt)
@@ -124,7 +124,18 @@ def test_transform_runs_dbt_in_the_project_while_holding_the_lock(db, test_db_ur
     assert seen["command"][1:] == ["build", "--profiles-dir", ".", "--full-refresh"]
     assert seen["cwd"] == cli.TRANSFORM_DIR and (cli.TRANSFORM_DIR / "dbt_project.yml").exists()
     assert seen["lock_free"] is False  # no ingestion can change raw data while dbt reads it
+    assert seen["env"]["POSTGRES_DB"] == "quake_test"  # dbt builds in the database that was locked
 
-    monkeypatch.setattr(cli.subprocess, "run", lambda command, cwd: subprocess.CompletedProcess(command, 2))
+    monkeypatch.setattr(cli.subprocess, "run", lambda command, cwd, env: subprocess.CompletedProcess(command, 2))
     with pytest.raises(SystemExit, match="dbt build failed"):
         cli.main(["transform"])
+
+
+def test_bmkg_skips_when_the_warehouse_stays_busy(db, test_db_url, monkeypatch):
+    monkeypatch.setattr(cli, "BMKG_LOCK_WAIT", timedelta(0))
+    monkeypatch.setattr(cli.bmkg, "fetch", lambda *a: pytest.fail("must not call BMKG while waiting for the lock"))
+    with psycopg.connect(test_db_url) as busy:  # e.g. a long full rebuild holds the lock
+        cli.lock_warehouse(busy)
+        with pytest.raises(SystemExit) as stopped:
+            cli.main(["bmkg"])
+    assert stopped.value.code == cli.NOT_READY  # skipped; the next snapshot comes 10 minutes later

@@ -573,7 +573,9 @@ Format `* * * * *` disebut **cron**: menit, jam, tanggal, bulan, hari dalam ming
 
 - Perintah `quake` keluar dengan **kode error** kalau gagal (M1, Konsep 9). Airflow membaca kode itu: kode 0 berarti hijau (sukses), selain itu merah (gagal).
 - **`retries`** dan **`retry_delay`**: gangguan jaringan sesaat biasanya hilang sendiri, jadi task dicoba ulang dulu sebelum dinyatakan gagal. Umumnya 2 kali dengan jeda 5 menit, kecuali BMKG: 1 kali dengan jeda 2 menit, karena run berikutnya toh datang 10 menit lagi.
-- **Kode 99 = "belum siap", bukan gagal.** Sebelum DAG setup selesai, belum ada checkpoint USGS. `quake usgs` lalu keluar dengan kode 99, yang dibaca BashOperator sebagai **skipped** (abu-abu/merah muda), dan `dbt_build` sesudahnya ikut ter-skip. Jadi DAG reguler menunggu setup tanpa menghasilkan run merah.
+- **Kode 99 = "lewati kali ini", bukan gagal.** BashOperator membaca kode 99 sebagai **skipped** (abu-abu/merah muda), dan `dbt_build` sesudahnya ikut ter-skip. Ada dua situasi:
+  - **Belum di-setup.** Sebelum DAG setup selesai, belum ada checkpoint USGS, jadi `quake usgs` keluar dengan kode 99. DAG reguler menunggu setup tanpa menghasilkan run merah. Kalau **setup gagal**, run setup itu sendiri merah di web UI, dan run per jam akan terus skip sampai setup di-trigger ulang dan sukses. Jadi pantau dulu DAG `quake_setup` setelah start pertama.
+  - **Warehouse sibuk terlalu lama.** Snapshot BMKG menunggu kunci paling lama 5 menit, lalu skip. Snapshot berikutnya datang 10 menit lagi, jadi tidak ada task yang macet sampai timeout.
 - **`execution_timeout`**: task yang macet dihentikan, tidak dibiarkan menggantung selamanya.
 - Semua log task bisa dibaca di web UI. Run yang gagal **terlihat merah**, tidak hilang diam-diam.
 
@@ -587,7 +589,9 @@ Beberapa langkah tidak boleh berjalan bersamaan. Kalau backfill USGS menulis dat
 
 **Solusinya: satu kunci di database** (`pg_advisory_lock`, `src/quake/__main__.py`). **Setiap** perintah `quake` (bmkg, usgs, backfill, boundaries, reload, transform) memegang kunci yang sama selama berjalan. Siapa pun yang datang belakangan **menunggu**, dan di log tertulis "another pipeline step is using the warehouse; waiting". Karena kuncinya ada di database, aturannya berlaku untuk Airflow **dan** untuk perintah manual. Kunci dilepas otomatis saat koneksi ditutup, termasuk kalau program crash.
 
-Inilah alasan dbt sekarang dijalankan lewat `quake transform`, bukan `dbt build` langsung: supaya dbt juga ikut memegang kunci. Pelajarannya, aturan "jangan bersamaan" harus dipasang **di tempat yang dilewati semua orang** (di sini: database), bukan di salah satu alat saja.
+Inilah alasan dbt sekarang dijalankan lewat `quake transform`, bukan `dbt build` langsung: supaya dbt juga ikut memegang kunci. `quake transform` juga memberi dbt alamat database yang **sama** dengan yang dikunci (diturunkan dari `DATABASE_URL`), sehingga tidak mungkin mengunci database A tapi membangun di database B.
+
+Keterbatasannya: kunci ini bersifat **kooperatif**. Hanya program yang ikut aturan (`quake ...`) yang menunggu, sedangkan `dbt build` langsung atau query SQL manual tidak ikut antre. Selain itu, dbt berjalan sebagai proses anak. Menghentikan task secara normal (dari Airflow, atau Ctrl+C) mematikan keduanya, tapi mematikan *hanya* pembungkusnya dengan `kill -9` akan melepas kunci sementara dbt masih berjalan. Pelajarannya, aturan "jangan bersamaan" harus dipasang **di tempat yang dilewati semua orang** (di sini: database), bukan di salah satu alat saja.
 
 ### Konsep 6: Image dan virtualenv terpisah
 
@@ -595,7 +599,7 @@ Airflow dan dbt sama-sama punya banyak paket Python, dan versinya bisa bentrok. 
 
 Kode `quake` sendiri tidak dipasang ke image. Seluruh proyek **di-mount** di `/opt/project`, dan Python membacanya dari `src/` (`PYTHONPATH`). Mengubah kode atau DAG tidak perlu build ulang image. Build ulang hanya perlu kalau dependency berubah.
 
-Di Linux, container perlu menulis ke folder proyek (`data/raw`, `transform/target`) dengan ID pengguna yang sama seperti pemilik folder. Karena itu sekali saja jalankan `echo "AIRFLOW_UID=$(id -u)" > .env`. Docker Desktop di Windows/macOS tidak membutuhkannya.
+Di Linux, container perlu menulis ke folder proyek (`data/raw`, `transform/target`) dengan ID pengguna yang sama seperti pemilik folder. Karena itu sekali saja **tambahkan** baris `AIRFLOW_UID=<hasil perintah id -u>` ke file `.env`. Tambahkan, jangan menimpa file, karena `.env` bisa berisi pengaturan lain. Docker Desktop di Windows/macOS tidak membutuhkannya.
 
 Semua layanan memakai `restart: unless-stopped`: setelah Docker di-restart, semuanya hidup lagi sendiri, tapi tetap mati kalau Anda sengaja menghentikannya dengan `docker compose stop`.
 
@@ -610,10 +614,10 @@ Hasilnya, `dbt build` biasa turun dari **322 detik menjadi 71 detik**, dan model
 
 Ada tiga pengaman:
 1. Tabel fakta menggabungkan lokasi dengan kunci **ID dan koordinat**, sehingga lokasi lama tidak mungkin tertempel ke koordinat baru.
-2. Setiap hasil lokasi menyimpan **sidik jari aturan** (`rules_version`, `transform/macros/location_rules_version.sql`), yaitu hash dari file peta yang dipakai ditambah batas 370 km. Kalau peta diganti atau batasnya diubah, sidik jarinya berubah dan **semua** gempa otomatis dihitung ulang pada run berikutnya. Versi pertama tidak punya ini, dan review menunjukkan akibatnya: kalau batas 370 km diubah menjadi 100 km, 2.173 gempa lama akan tetap memakai aturan lama sampai full refresh mingguan.
+2. Setiap hasil lokasi menyimpan **sidik jari aturan** (`rules_version`, `transform/macros/location_rules_version.sql`), yaitu hash dari **kode dan geometri setiap provinsi dan negara** ditambah batas 370 km. (Versi sebelumnya memakai nama file peta, dan review menunjukkan provinsi yang dihapus manual tidak terdeteksi.) Kalau peta diganti atau batasnya diubah, sidik jarinya berubah dan **semua** gempa otomatis dihitung ulang pada run berikutnya. Versi pertama tidak punya ini, dan review menunjukkan akibatnya: kalau batas 370 km diubah menjadi 100 km, 2.173 gempa lama akan tetap memakai aturan lama sampai full refresh mingguan.
 3. Tes `assert_every_quake_located` memastikan **setiap** gempa punya lokasi untuk koordinat, peta, dan aturan yang sekarang, dan tidak ada lokasi "yatim" untuk gempa yang sudah tidak ada.
 
-`--full-refresh` masih perlu kalau **kolom** model lokasi diubah. Run biasa sengaja gagal dengan pesan yang jelas (`on_schema_change='fail'`). DAG setup dan DAG mingguan selalu memakai `--full-refresh` sebagai jaring pengaman: setiap full refresh yang **sukses** menghitung ulang semuanya dari nol.
+`--full-refresh` masih perlu kalau **kolom** model lokasi diubah. Run biasa sengaja gagal dengan pesan yang jelas: tabel lama tanpa `rules_version` diberi pesan "run `quake transform --full-refresh` once", dan perubahan kolom lain ditangkap `on_schema_change='fail'`. DAG setup dan DAG mingguan selalu memakai `--full-refresh` sebagai jaring pengaman: setiap full refresh yang **sukses** menghitung ulang semuanya dari nol.
 
 ### Latihan M3
 
@@ -629,7 +633,7 @@ Ada tiga pengaman:
 "Airflow adalah orkestrator: ia menjadwalkan, mengurutkan, mencoba ulang, dan memantau langkah-langkah pipeline. Ada empat DAG: setup sekali, snapshot BMKG tiap 10 menit, USGS tiap jam yang diikuti `dbt build`, dan pemeriksaan revisi seluruh riwayat tiap minggu. Airflow sengaja tidak berisi logika data. Ia hanya memanggil CLI dan dbt, jadi setiap bagian tetap bisa dites dan dijalankan tanpa Airflow."
 
 **16. "Apa itu catchup, dan kenapa kamu mematikannya?"**
-"Dengan catchup, Airflow menjalankan ulang setiap slot jadwal yang terlewat. Pipeline saya incremental berbasis checkpoint, bukan berbasis tanggal jadwal, jadi satu run sudah mengambil semua yang terlewat. Menjalankan ulang 72 slot per jam hanya mengulang pekerjaan yang sama."
+"Dengan catchup, Airflow menjalankan ulang setiap slot jadwal yang terlewat. Ingestion USGS saya incremental berbasis checkpoint, bukan berbasis tanggal jadwal, jadi satu run sudah mengambil gempa baru selama mati dan revisi 30 hari terakhir, sedangkan revisi yang lebih tua ditangkap run mingguan. Menjalankan ulang 72 slot per jam hanya mengulang pekerjaan yang sama. Untuk BMKG, catchup memang tidak membantu: sumbernya hanya menampilkan sekitar 15 gempa terbaru."
 
 **17. "Bagaimana pipelinemu menangani kegagalan dan pekerjaan yang bersamaan?"**
 "Setiap perintah keluar dengan kode error kalau gagal. Airflow mencoba ulang dengan jeda, memakai timeout supaya task tidak menggantung, dan menandai run merah kalau tetap gagal. Kode 99 berarti 'belum siap', dan ditampilkan sebagai skipped. Karena ingestion idempotent dan checkpoint hanya maju saat run sukses, mengulang run selalu aman. Supaya ingestion dan dbt tidak pernah berjalan bersamaan, setiap langkah memegang satu advisory lock di PostgreSQL. Awalnya saya memakai pool Airflow, tapi pool tidak mengatur perintah yang dijalankan manual."

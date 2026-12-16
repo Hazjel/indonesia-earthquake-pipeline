@@ -32,6 +32,10 @@ with quakes as (
     select u.earthquake_id, u.lat, u.lon, st_setsrid(st_makepoint(u.lon, u.lat), 4326) as point
     from {{ ref('int_earthquakes__unified') }} as u
     {% if is_incremental() %}
+    {#- A table built before rules_version existed would fail below with a confusing "column does not exist". -#}
+    {% if 'rules_version' not in adapter.get_columns_in_relation(this) | map(attribute='name') | list %}
+        {{ exceptions.raise_compiler_error(this ~ " predates rules_version: run `quake transform --full-refresh` once") }}
+    {% endif %}
     where not exists (
         select 1 from {{ this }} as done
         where done.earthquake_id = u.earthquake_id and done.lat = u.lat and done.lon = u.lon
