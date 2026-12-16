@@ -218,6 +218,7 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
         codes = [row[key] for row in rows]
         if len(codes) != len(set(codes)):
             raise ValueError(f"duplicate {key} in {path.name}")
+        boundaries.check_complete(source, codes)
         # A map is a complete snapshot: an area missing from the new file is removed too, in the same
         # transaction as the upsert below, so the table is never a mix of two snapshots.
         # (`table` and `key` are fixed names from the line above, never user input.)
@@ -238,4 +239,12 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
         # SQLSTATE class 22: Postgres refused a value (e.g. a \u0000 inside jsonb). That is bad input, not an outage.
         # Connection and other database errors are not caught: they must stop the run.
         raise ValueError(f"database rejected a value in {path.name}: {exc}") from exc
+    if source in ("geoboundaries", "naturalearth"):
+        # ST_MakeValid can turn a broken polygon into an EMPTY one that is still valid and not null.
+        # Check the stored result inside this transaction, so a bad map never replaces a good one.
+        broken = conn.execute(
+            f"select array_agg({key}) from {table} where st_isempty(geom) or st_area(geom) <= 0"
+        ).fetchone()[0]
+        if broken:
+            raise ValueError(f"unusable geometry after repair in {path.name}: {broken}")
     return len(rows), inserted

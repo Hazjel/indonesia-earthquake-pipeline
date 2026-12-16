@@ -29,8 +29,8 @@ with candidates as (
 ranked as (
     select
         *,
-        row_number() over (partition by bmkg_event_id order by time_diff_s, distance_km) as rank_for_bmkg,
-        row_number() over (partition by usgs_event_id order by time_diff_s, distance_km) as rank_for_usgs
+        row_number() over (partition by bmkg_event_id order by time_diff_s, distance_km, usgs_event_id) as rank_for_bmkg,
+        row_number() over (partition by usgs_event_id order by time_diff_s, distance_km, bmkg_event_id) as rank_for_usgs
     from candidates
 )
 

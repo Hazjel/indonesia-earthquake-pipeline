@@ -7,10 +7,14 @@
 -- Province polygons win where the two boundary files overlap (Papua-PNG and Timor borders); a point on
 -- the border of two polygons gets the one with the lowest code, so the result is deterministic.
 --
--- Nearest polygon: the GiST index ranks polygons by lon/lat degrees (<->), which is fast but can put a
--- slightly farther polygon first. So the 3 nearest by degrees are measured in kilometres and the
--- closest in kilometres wins. Distances are computed only for quakes at sea, and only against
--- countries near Indonesia.
+-- Nearest polygon, exactly, in kilometres. The GiST index ranks polygons by lon/lat degrees (<->), which
+-- is fast but can put a slightly farther polygon first. So: (1) the nearest polygon by degrees gives an
+-- upper bound in metres, (2) that bound becomes a lon/lat box made deliberately a little too large
+-- (110 km per degree of latitude is less than the real 110.6+, and 111.32 km x cos(latitude) per degree of
+-- longitude is less than the real value), (3) every polygon whose bounding box touches that box is measured
+-- in km, and the closest wins. A polygon closer than the bound must touch the box, so the candidate set is
+-- complete by construction, and the index keeps it cheap.
+-- Distances are computed only for quakes at sea, and only against countries near Indonesia.
 with quakes as (
     select *, st_setsrid(st_makepoint(lon, lat), 4326) as point
     from {{ ref('int_earthquakes__unified') }}
@@ -36,28 +40,33 @@ measured as (
         nc.km                                                                            as country_km
     from on_land as l
     left join lateral (
-        select candidate.province_iso, st_distance(candidate.geom::geography, l.point::geography) / 1000 as km
+        select p.province_iso, st_distance(p.geom::geography, l.point::geography) / 1000 as km
         from (
-            select p.province_iso, p.geom
-            from {{ ref('stg_geo__provinces') }} as p
-            where l.land_province is null and l.land_country is null      -- at sea only
-            order by p.geom <-> l.point
-            limit 3
-        ) as candidate
-        order by km, candidate.province_iso
+            select st_distance(f.geom::geography, l.point::geography) + 1 as bound_m   -- +1 m: rounding slack
+            from {{ ref('stg_geo__provinces') }} as f
+            where l.land_province is null and l.land_country is null                  -- at sea only
+            order by f.geom <-> l.point
+            limit 1
+        ) as bound
+        join {{ ref('stg_geo__provinces') }} as p
+            on p.geom && {{ search_box('l.point', 'bound.bound_m') }}
+        order by km, p.province_iso
         limit 1
     ) as np on true
     left join lateral (
-        select candidate.country_code, st_distance(candidate.geom::geography, l.point::geography) / 1000 as km
+        select c.country_code, st_distance(c.geom::geography, l.point::geography) / 1000 as km
         from (
-            select c.country_code, c.geom
-            from {{ ref('stg_geo__countries') }} as c
+            select st_distance(f.geom::geography, l.point::geography) + 1 as bound_m
+            from {{ ref('stg_geo__countries') }} as f
             where l.land_province is null and l.land_country is null
-              and c.geom && st_makeenvelope(85, -25, 155, 20, 4326)       -- neighbours only, not the whole world
-            order by c.geom <-> l.point
-            limit 3
-        ) as candidate
-        order by km, candidate.country_code
+              and f.geom && st_makeenvelope(85, -25, 155, 20, 4326)       -- neighbours only, not the whole world
+            order by f.geom <-> l.point
+            limit 1
+        ) as bound
+        join {{ ref('stg_geo__countries') }} as c
+            on  c.geom && st_makeenvelope(85, -25, 155, 20, 4326)
+            and c.geom && {{ search_box('l.point', 'bound.bound_m') }}
+        order by km, c.country_code
         limit 1
     ) as nc on true
 ),
@@ -69,7 +78,7 @@ classified as (
             when land_province is not null                                       then 'land'
             when land_country is not null                                        then 'foreign'
             when least(province_km, country_km) > {{ var('offshore_max_km') }}   then 'open_ocean'
-            when country_km < province_km                                        then 'foreign'
+            when coalesce(country_km, 'infinity') < coalesce(province_km, 'infinity') then 'foreign'
             else 'sea'
         end as location_type
     from measured

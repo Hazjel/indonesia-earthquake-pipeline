@@ -20,6 +20,20 @@ PROVINCES_URL = (
 COUNTRIES_URL = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson"
 
 
+# Completeness contract: a map file is a full snapshot and replaces the previous one, so a truncated
+# download must not pass. Change these on purpose when the source really changes (e.g. 38 provinces).
+PROVINCE_COUNT = 34
+# Countries the location rules actually use (quakes on or near their land); NE 1:50m codes.
+REQUIRED_COUNTRIES = {"AUS", "BRN", "IND", "IOA", "MYS", "PHL", "PLW", "PNG", "SGP", "TLS"}
+
+
+def check_complete(source: str, codes: list[str]) -> None:
+    if source == "geoboundaries" and len(codes) != PROVINCE_COUNT:
+        raise ValueError(f"province map has {len(codes)} provinces, expected {PROVINCE_COUNT}")
+    if source == "naturalearth" and (missing := REQUIRED_COUNTRIES - set(codes)):
+        raise ValueError(f"country map is missing {sorted(missing)}")
+
+
 def _polygonal(geometry: dict) -> dict:
     if geometry.get("type") not in ("Polygon", "MultiPolygon"):
         raise ValueError("geometry must be a Polygon or MultiPolygon")

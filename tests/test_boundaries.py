@@ -39,7 +39,21 @@ def test_parse_provinces_rejects_broken_input(broken):
         boundaries.parse_provinces(broken)
 
 
-def test_load_provinces_into_postgis_twice(conn, tmp_path):
+@pytest.fixture
+def two_province_contract(monkeypatch):
+    """The sample file holds 2 provinces (Bali, Yogyakarta); the real contract expects 34."""
+    monkeypatch.setattr(boundaries, "PROVINCE_COUNT", 2)
+
+
+def load(conn, tmp_path, document):
+    return raw.load_file(conn, raw.land(tmp_path, "geoboundaries", "idn-adm1", json.dumps(document).encode()))
+
+
+def stored_codes(conn):
+    return conn.execute("select array_agg(iso_code order by iso_code) from raw.provinces").fetchone()[0]
+
+
+def test_load_provinces_into_postgis_twice(conn, tmp_path, two_province_contract):
     path = raw.land(tmp_path, "geoboundaries", "idn-adm1", (FIXTURES / "geoboundaries_idn_adm1_sample.json").read_bytes())
     assert raw.load_file(conn, path) == (2, 2)
     assert raw.load_file(conn, path) == (2, 0)  # idempotent: reference data is replaced, not duplicated
@@ -51,16 +65,48 @@ def test_load_provinces_into_postgis_twice(conn, tmp_path):
     assert inside == [("ID-YO", True)]
 
 
-def test_new_snapshot_replaces_the_old_one_completely(conn, tmp_path):
+def test_new_snapshot_replaces_the_old_one_completely(conn, tmp_path, two_province_contract):
     full = doc("geoboundaries_idn_adm1_sample.json")  # Bali + Yogyakarta
-    raw.load_file(conn, raw.land(tmp_path, "geoboundaries", "idn-adm1", json.dumps(full).encode()))
-    only_yogyakarta = {**full, "features": [f for f in full["features"] if f["properties"]["shapeISO"] == "ID-YO"]}
-    raw.load_file(conn, raw.land(tmp_path, "geoboundaries", "idn-adm1", json.dumps(only_yogyakarta).encode()))
-    assert conn.execute("select array_agg(iso_code) from raw.provinces").fetchone()[0] == ["ID-YO"]
+    load(conn, tmp_path, full)
+    renamed = json.loads(json.dumps(full))
+    for f in renamed["features"]:
+        if f["properties"]["shapeISO"] == "ID-BA":
+            f["properties"]["shapeISO"] = "ID-XX"  # the source re-coded a province
+    load(conn, tmp_path, renamed)
+    assert stored_codes(conn) == ["ID-XX", "ID-YO"]  # the old code is gone, not left behind
 
 
-def test_snapshot_with_duplicate_codes_is_rejected(conn, tmp_path):
+def test_truncated_snapshot_is_rejected_and_the_old_map_kept(conn, tmp_path, two_province_contract):
+    full = doc("geoboundaries_idn_adm1_sample.json")
+    load(conn, tmp_path, full)
+    conn.commit()
+    one = {**full, "features": full["features"][:1]}  # e.g. a download cut short
+    with pytest.raises(ValueError, match="expected 2"):
+        load(conn, tmp_path, one)
+    conn.rollback()
+    assert stored_codes(conn) == ["ID-BA", "ID-YO"]
+
+
+def test_polygon_that_repairs_to_nothing_is_rejected_and_the_old_map_kept(conn, tmp_path, two_province_contract):
+    full = doc("geoboundaries_idn_adm1_sample.json")
+    load(conn, tmp_path, full)
+    conn.commit()
+    flat = json.loads(json.dumps(full))
+    flat["features"][0]["geometry"] = {"type": "Polygon", "coordinates": [[[110, -7], [111, -7], [112, -7], [110, -7]]]}
+    with pytest.raises(ValueError, match="unusable geometry"):  # collinear: ST_MakeValid gives an empty area
+        load(conn, tmp_path, flat)
+    conn.rollback()
+    assert stored_codes(conn) == ["ID-BA", "ID-YO"]
+
+
+def test_snapshot_with_duplicate_codes_is_rejected(conn, tmp_path, two_province_contract):
     full = doc("geoboundaries_idn_adm1_sample.json")
     twice = {**full, "features": full["features"] + full["features"][:1]}
     with pytest.raises(ValueError, match="duplicate"):
-        raw.load_file(conn, raw.land(tmp_path, "geoboundaries", "idn-adm1", json.dumps(twice).encode()))
+        load(conn, tmp_path, twice)
+
+
+def test_country_map_must_contain_the_neighbours():
+    boundaries.check_complete("naturalearth", sorted(boundaries.REQUIRED_COUNTRIES))  # complete: no error
+    with pytest.raises(ValueError, match="TLS"):
+        boundaries.check_complete("naturalearth", sorted(boundaries.REQUIRED_COUNTRIES - {"TLS"}))

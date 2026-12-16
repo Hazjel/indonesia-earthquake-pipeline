@@ -313,7 +313,7 @@ uv run dbt docs generate --profiles-dir .              # buat dokumentasi + diag
 uv run dbt docs serve --profiles-dir . --port 8081     # buka http://localhost:8081
 ```
 
-Hasil saat dibangun (17 Des 2026): `dbt build` lolos semua, yaitu 12 model, 2 seed, dan **66 tes data** (64 tes penghalang + 2 tes peringatan), dan `fct_earthquakes` berisi **23.915 gempa**.
+Hasil saat dibangun (17 Des 2026): `dbt build` lolos semua, yaitu 12 model, 2 seed, dan **67 tes data** (64 tes penghalang + 3 tes peringatan), dan `fct_earthquakes` berisi **23.915 gempa**.
 
 ### Konsep 1: Tiga lapisan transformasi
 
@@ -373,7 +373,7 @@ Ada dua jenis tes, dan semuanya berjalan otomatis setiap `dbt build`:
 - harus ada tepat **34 provinsi**. `JOIN` dengan nama provinsi akan **diam-diam membuang** provinsi yang kodenya tidak cocok, dan tes inilah yang menangkapnya;
 - tidak ada gempa USGS yang tersimpan dengan dua ID berbeda.
 
-Kalau satu tes gagal, model **sesudahnya** tidak dibangun. Tapi hati-hati: model yang dites itu sendiri **sudah** dibangun ulang sebelum tesnya berjalan. Jadi kalau tes pada `fct_earthquakes` gagal, tabelnya sudah terlanjur berisi data baru. Cara mencegah dashboard membaca tabel yang gagal tes akan dibahas di M4.
+Kalau satu tes penghalang gagal, hanya model yang **bergantung** pada model yang dites yang tidak dibangun. Tapi hati-hati: model yang dites itu sendiri **sudah** dibangun ulang sebelum tesnya berjalan. Jadi kalau tes pada `fct_earthquakes` gagal, tabelnya sudah terlanjur berisi data baru. Cara mencegah dashboard membaca tabel yang gagal tes akan dibahas di M4.
 
 Ada juga **tes peringatan** (*warn*, file `transform/tests/warn_*.sql`). Tes ini tidak menghentikan build, tapi melaporkan kasus yang perlu dilihat manusia. Contohnya dua gempa BMKG yang sangat berdekatan waktu dan tempatnya: bisa jadi satu gempa yang waktunya direvisi, bisa juga dua gempa sungguhan. Daripada model menebak, kasusnya dilaporkan. Sejauh ini belum pernah muncul.
 
@@ -388,7 +388,7 @@ Batasnya **ditentukan dari data, bukan ditebak**. Pada 16 Des 2026:
 | 17 gempa BMKG yang punya pasangan USGS | 0,4–5,8 detik | 4–39 km |
 | 11 gempa BMKG lainnya (M 2,6–3,8) | tidak ada gempa USGS dalam ±10 menit | – |
 
-Karena dua kelompok itu terpisah sangat jauh, batas **±60 detik dan ≤ 100 km** aman. Aturan tambahan: **satu-lawan-satu**. Setiap gempa hanya boleh punya satu pasangan, yaitu kandidat terdekat di kedua arah. Kalau dua gempa "berebut" satu pasangan (misalnya dua gempa beruntun dalam satu menit), yang kalah tidak dipasangkan. Kasus ini dilaporkan oleh tes peringatan, bukan diselesaikan dengan algoritma yang rumit.
+Karena dua kelompok itu terpisah sangat jauh, batas **±60 detik dan ≤ 100 km** aman. Tapi ingat, batas ini ditentukan dari **sampel kecil** (17 pasangan dari beberapa hari data BMKG). Ia perlu dicek ulang setelah data BMKG terkumpul lebih banyak. Aturan tambahan: **satu-lawan-satu**. Setiap gempa hanya boleh punya satu pasangan, yaitu kandidat terdekat di kedua arah. Kalau dua gempa "berebut" satu pasangan (misalnya dua gempa beruntun dalam satu menit), yang kalah tidak dipasangkan. Kasus ini dilaporkan oleh tes peringatan, bukan diselesaikan dengan algoritma yang rumit.
 
 Di sisi BMKG, satu gempa dikenali dari **waktu kejadiannya**, dan versi terbaru dipilih menurut **waktu snapshot** (dari nama file di landing zone), bukan waktu dimuat. Dengan begitu, replay file lama tidak membuat versi lama menang.
 
@@ -412,13 +412,24 @@ Aturannya diperiksa **dari atas ke bawah**, dan urutan ini penting. Versi pertam
 
 Angka 370 km = **200 mil laut**, yaitu lebar zona ekonomi eksklusif. Hasilnya: 78% `sea`, 16% `land`, 6% `foreign`, dan 0,1% `open_ocean`.
 
-**"Terdekat" harus diukur dalam km.** Indeks spasial mengurutkan poligon menurut derajat lintang/bujur. Cara ini cepat, tapi kadang menempatkan poligon yang sedikit lebih jauh di urutan pertama. Contoh nyata: gempa `us70005x4r` sempat diberi NTB (73,4 km), padahal NTT lebih dekat (73,1 km). Sekarang 3 kandidat terdekat menurut derajat diukur ulang dalam km, dan yang paling dekat dalam km yang dipilih. Provinsi dengan gempa terbanyak adalah Maluku, Maluku Utara, dan Sulawesi Utara, yang berada di sekitar Laut Maluku, salah satu zona tektonik paling aktif di dunia.
+**"Terdekat" harus diukur dalam km.** Indeks spasial mengurutkan poligon menurut derajat lintang/bujur. Cara ini cepat, tapi kadang menempatkan poligon yang sedikit lebih jauh di urutan pertama. Contoh nyata: gempa `us70005x4r` sempat diberi NTB (73,4 km), padahal NTT lebih dekat (73,1 km). Caranya sekarang (`transform/macros/search_box.sql`):
+1. poligon terdekat menurut derajat dipakai sebagai **batas atas** jarak dalam meter;
+2. batas itu diubah menjadi kotak lintang/bujur yang **sengaja dibuat sedikit lebih besar**;
+3. semua poligon yang menyentuh kotak itu diukur dalam km, dan yang terdekat dipilih.
+
+Poligon yang lebih dekat dari batas pasti menyentuh kotaknya, jadi tidak ada kandidat yang terlewat. Ini sudah dicek: untuk 1.000 gempa laut acak, hasilnya sama persis dengan mengukur jarak ke **semua** 34 provinsi satu per satu.
+
+Provinsi dengan gempa terbanyak adalah Maluku, Maluku Utara, dan Sulawesi Utara, yang berada di sekitar Laut Maluku, salah satu zona tektonik paling aktif di dunia.
 
 Catatan jujur:
 - Peta terbuka yang tersedia masih **34 provinsi (batas 2017)**. Sejak 2022 Indonesia punya 38 provinsi karena Papua dimekarkan. Gempa di Papua Selatan, Papua Tengah, Papua Pegunungan, dan Papua Barat Daya masih tercatat sebagai "Papua" atau "Papua Barat".
 - Aturan "lebih dekat ke negara lain" hanya perkiraan batas laut, bukan garis batas resmi. Contohnya, gempa jauh di selatan Jawa yang lebih dekat ke Pulau Christmas tercatat sebagai `foreign` (wilayah Australia).
 - Dua peta yang berbeda tidak selalu sepakat di perbatasan. Ada 138 gempa di dalam poligon "Indonesia" milik Natural Earth yang tidak masuk poligon provinsi mana pun dari geoBoundaries (137 tercatat `sea`, 1 tercatat `foreign`). Aturannya: **peta provinsi yang dipakai**, dan poligon Indonesia dari Natural Earth tidak dipakai sama sekali.
-- Peta adalah **snapshot utuh**. Kalau file peta baru tidak memuat suatu provinsi, provinsi itu ikut dihapus dalam transaksi yang sama, bukan tertinggal dari peta lama. Snapshot dengan kode ganda ditolak, dan ada tes yang memastikan setiap geometri tidak kosong dan punya luas.
+- Peta adalah **snapshot utuh**. Kalau file peta baru tidak memuat suatu provinsi, provinsi itu ikut dihapus dalam transaksi yang sama, bukan tertinggal dari peta lama. Supaya file yang **terpotong** tidak ikut menghapus provinsi yang sah, ada **kontrak kelengkapan** (`src/quake/boundaries.py`):
+  - peta provinsi harus berisi tepat 34 provinsi;
+  - peta negara harus memuat semua tetangga yang dipakai aturan lokasi.
+
+  Snapshot dengan kode ganda, atau poligon yang menjadi kosong setelah diperbaiki PostGIS, juga ditolak di dalam transaksi. Peta lama tetap utuh. Kalau suatu saat ada peta 38 provinsi, angka kontraknya diubah dengan sengaja.
 
 ### Konsep 7: SCD (*Slowly Changing Dimension*)
 
@@ -440,7 +451,7 @@ Versi pertama model lokasi tidak selesai setelah 10 menit. Saya cari penyebabnya
 
 Setelah diperbaiki: 99 detik. Pelajarannya, query yang lambat hampir selalu karena **terlalu banyak pekerjaan yang tidak perlu**. Kurangi pekerjaannya dulu, baru cari cara lain.
 
-Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 226 detik, karena setiap gempa laut kini diukur ke 3 kandidat, bukan 1. Ini **trade-off yang disengaja**: akurasi lebih penting daripada 2 menit. Langkah berikutnya (M3) adalah membuat model ini **incremental**, sehingga setiap run hanya menghitung lokasi gempa yang baru atau berubah, bukan 24 ribu gempa dari awal.
+Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 200 detik, karena setiap gempa laut kini diukur ke semua poligon di sekitarnya, bukan hanya 1. Ini **trade-off yang disengaja**: akurasi lebih penting daripada 2 menit. Ada juga percobaan yang gagal: menyaring kandidat dengan `ST_DWithin` versi geography tidak selesai dalam 10 menit, karena fungsi itu tidak memakai indeks dan menghitung jarak penuh ke setiap poligon. Menyaring dengan kotak lintang/bujur lewat indeks jauh lebih murah. Langkah berikutnya (M3) adalah membuat model ini **incremental**, sehingga setiap run hanya menghitung lokasi gempa yang baru atau berubah, bukan 24 ribu gempa dari awal.
 
 ### Latihan M2
 
@@ -464,7 +475,7 @@ Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 
 "Saya memakai skema bintang. Tabel fakta `fct_earthquakes` punya grain satu gempa: catatan USGS dan BMKG untuk gempa yang sama digabung. Dimensinya provinsi, tanggal (dalam WIB), dan sumber data. Transformasinya bertingkat di dbt: staging untuk merapikan, intermediate untuk menggabung dan mencocokkan, marts untuk tabel akhir."
 
 **11. "Bagaimana kamu menjamin mutu data?"**
-"Ada 66 tes data di setiap `dbt build`. Tes bawaan memeriksa keunikan, nilai kosong, relasi antar-tabel, dan nilai yang diizinkan. Tes khusus memeriksa aturan bisnis, misalnya setiap gempa BMKG muncul tepat sekali setelah digabung, setiap baris fakta berasal dari satu sumber, dan jumlah provinsi tepat 34 supaya `JOIN` tidak diam-diam membuang data. Dua tes berstatus peringatan, untuk kasus yang butuh penilaian manusia. Kalau satu tes penghalang gagal, model sesudahnya tidak dibangun."
+"Ada 67 tes data di setiap `dbt build`. Tes bawaan memeriksa keunikan, nilai kosong, relasi antar-tabel, dan nilai yang diizinkan. Tes khusus memeriksa aturan bisnis, misalnya setiap gempa BMKG muncul tepat sekali setelah digabung, setiap baris fakta berasal dari satu sumber, dan jumlah provinsi tepat 34 supaya `JOIN` tidak diam-diam membuang data. Tiga tes berstatus peringatan, untuk kasus yang butuh penilaian manusia. Kalau satu tes penghalang gagal, model sesudahnya tidak dibangun."
 
 **12. "Bagaimana mencocokkan data dari dua sumber tanpa ID bersama?"**
 "Dengan aturan jendela waktu dan jarak. Saya tentukan batasnya dari data: pasangan yang benar berselisih paling jauh 6 detik dan 39 km, sedangkan yang tidak punya pasangan tidak punya kandidat dalam 10 menit. Jadi batas 60 detik dan 100 km aman. Pencocokannya satu-lawan-satu, dan ada tes yang memastikan tidak ada pasangan ganda."

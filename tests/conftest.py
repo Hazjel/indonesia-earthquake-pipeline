@@ -22,8 +22,12 @@ TEST_DB_NAME = conninfo_to_dict(TEST_DATABASE_URL).get("dbname", "")
 
 @pytest.fixture(scope="session")
 def test_db_url():
-    if not TEST_DB_NAME.endswith("_test") or TEST_DB_NAME == conninfo_to_dict(APP_DATABASE_URL).get("dbname"):
-        pytest.exit("TEST_DATABASE_URL must name a separate database ending in _test", returncode=2)
+    app_db_name = conninfo_to_dict(APP_DATABASE_URL).get("dbname")
+    # Both names must be explicit: without one, libpq falls back to PGDATABASE or the user name, and the
+    # "app" and "test" URLs could silently mean the same database.
+    if not app_db_name or not TEST_DB_NAME.endswith("_test") or TEST_DB_NAME == app_db_name:
+        pytest.exit("DATABASE_URL and TEST_DATABASE_URL need explicit, different database names; "
+                    "the test one must end in _test", returncode=2)
     try:
         admin = psycopg.connect(make_conninfo(TEST_DATABASE_URL, dbname="postgres"), autocommit=True, connect_timeout=3)
     except psycopg.OperationalError:
