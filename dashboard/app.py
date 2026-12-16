@@ -75,7 +75,17 @@ if df_all.empty:
 with st.sidebar:
     st.header("Filter")
     first, last = df_all["event_date_wib"].min(), df_all["event_date_wib"].max()
-    period = st.date_input("Rentang tanggal (WIB)", value=(first, last), min_value=first, max_value=last,
+    # Keyed widget: the user's choice survives reruns, also when a new publication moves `last`. The choice is
+    # clipped to the new bounds, and a choice that ended at the newest day keeps ending at the newest day.
+    chosen = st.session_state.get("period")
+    if chosen is None:
+        st.session_state["period"] = (first, last)
+    elif len(chosen) == 2:  # a half-picked range (one date so far) is left alone
+        keep_end = last if chosen[1] == st.session_state.get("period_last") else min(chosen[1], last)
+        keep_start = max(chosen[0], first)
+        st.session_state["period"] = (keep_start, keep_end) if keep_start <= keep_end else (first, last)
+    st.session_state["period_last"] = last
+    period = st.date_input("Rentang tanggal (WIB)", key="period", min_value=first, max_value=last,
                            format="DD/MM/YYYY")
     start, end = period if len(period) == 2 else (period[0], period[0])
     min_mag = st.select_slider("Magnitudo minimum", options=[None, 3.0, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0],
@@ -287,7 +297,7 @@ def health_panel():
         st.warning("Database tidak bisa dihubungi; status dicoba lagi setiap menit.", icon="❔")
         return
     parts = {"bmkg": ("Snapshot BMKG", "setiap 10 menit"), "usgs": ("Pemeriksaan USGS", "setiap jam"),
-             "published": ("Publikasi data teruji", "setiap jam, setelah semua tes lolos")}
+             "published": ("Publikasi data teruji", "setiap jam, setelah semua tes penghalang lolos")}
     h1, h2, h3 = st.columns(3)
     for col, (part, (name, schedule)) in zip((h1, h2, h3), parts.items()):
         ic, label = d.STATUS[d.freshness(part, status[part])]

@@ -179,7 +179,6 @@ def publish_marts(conn, target: Path) -> None:
                %s::int as tests_warned
     """, [results["metadata"]["dbt_version"], kinds.count(("model", "success")),
           kinds.count(("test", "pass")), kinds.count(("test", "warn"))])
-    raw.set_state(conn, "marts_published", datetime.now(UTC))
     conn.commit()
     log.info("published %s for the dashboard", ", ".join(PUBLISHED_TABLES))
 

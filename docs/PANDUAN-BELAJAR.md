@@ -653,7 +653,7 @@ Ada tiga pengaman:
 | `src/quake/dashboard.py` | Semua query dan hitungan dashboard (angka, format Indonesia, WIB, status kesegaran), tanpa Streamlit |
 | `dashboard/app.py` | Tampilan Streamlit: kartu angka, peta, gempa terbaru, dan 5 tab |
 | `dashboard/Dockerfile` | Image kecil khusus dashboard (Streamlit + Plotly saja) |
-| `src/quake/__main__.py` | `quake transform` kini **menerbitkan** marts ke schema `published` setelah semua tes lolos |
+| `src/quake/__main__.py` | `quake transform` kini **menerbitkan** marts ke schema `published` setelah semua tes penghalang lolos |
 | `transform/analyses/*.sql` | 3 query analisis: gempa M5+ dangkal per wilayah per tahun, bulan paling ramai, selisih magnitudo BMKG vs USGS |
 
 ### Cara menjalankan

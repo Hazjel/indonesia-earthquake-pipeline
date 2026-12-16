@@ -125,4 +125,3 @@ def test_monthly_counts_cover_the_selected_period():
     monthly = d.monthly_counts(df[df["earthquake_id"] == "a"], date(2018, 6, 1), date(2018, 10, 31))
     assert monthly["label"].tolist() == ["Jun 2018", "Jul 2018", "Agu 2018", "Sep 2018", "Okt 2018"]
     assert monthly["count"].tolist() == [0, 0, 1, 0, 0]
-

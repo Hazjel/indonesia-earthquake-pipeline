@@ -78,11 +78,15 @@ def load_health(conn: psycopg.Connection) -> dict[str, datetime | None]:
 
     BMKG counts as its worst feed: each live snapshot (`quake bmkg`) records a heartbeat per feed that was
     fetched and loaded. One feed that keeps failing is enough to show a warning; replaying files does not count.
+    "published" is build_info.published_at: written by every publish, so it also tells the dashboard which
+    publication is the newest (a checkpoint with greatest() would not change if the clock went back).
     """
     rows = dict(conn.execute("select name, value from raw.ingest_state").fetchall())
     feeds = [rows.get(f"bmkg_{feed}_snapshot") for feed in BMKG_FEEDS]
+    exists = conn.execute("select to_regclass('published.build_info')").fetchone()[0]  # not before the 1st publish
+    published = conn.execute("select published_at from published.build_info").fetchone() if exists else None
     return {"bmkg": None if None in feeds else min(feeds), "usgs": rows.get("usgs_updated_after"),
-            "published": rows.get("marts_published")}
+            "published": published[0] if published else None}
 
 
 # ------------------------------------------------------------------ filtering and numbers

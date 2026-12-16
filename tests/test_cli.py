@@ -194,7 +194,6 @@ def test_publish_copies_the_marts_in_one_step(db, monkeypatch, tmp_path):
         db.execute("insert into test_marts.fct_earthquakes values (2)")
         cli.publish_marts(db, target)  # a second publish replaces, not appends
         assert db.execute("select count(*) from published.fct_earthquakes").fetchone()[0] == 2
-        assert raw.get_state(db, "marts_published") is not None
         assert db.execute("select models, tests_passed, tests_warned from published.build_info").fetchone() == (1, 1, 1)
 
         # Failing half-way (here: the second table is gone) publishes nothing: the old set stays whole.
@@ -270,9 +269,13 @@ def test_dashboard_reads_in_the_publishers_lock_order(db, test_db_url, monkeypat
             publisher.execute("set lock_timeout = '5s'")
             # The publisher has started: it holds the fact table (its first drop).
             publisher.execute("lock table published.fct_earthquakes in access exclusive mode")
+            reader_pid, publisher_pid = reader.info.backend_pid, publisher.info.backend_pid
             thread = threading.Thread(target=lambda: result.update(snap=dashboard.load_snapshot(reader)))
             thread.start()
-            time.sleep(1)  # the reader is now waiting for the fact table
+            deadline = time.monotonic() + 10  # wait until the reader really waits for the publisher
+            while publisher_pid not in publisher.execute("select pg_blocking_pids(%s)", [reader_pid]).fetchone()[0]:
+                assert time.monotonic() < deadline, "the reader never waited for the fact table"
+                time.sleep(0.05)
             # ... and the publisher can still reach build_info, its last table: the reader holds nothing yet.
             publisher.execute("lock table published.build_info in access exclusive mode")
             publisher.rollback()
