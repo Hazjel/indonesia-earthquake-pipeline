@@ -133,8 +133,11 @@ def test_transform_follows_the_lock_connection_even_when_the_url_names_no_port(d
     # libpq fills a missing port from PGPORT; dbt must get that effective port, not a guessed default.
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+    with psycopg.connect(test_db_url) as probe:
+        port = probe.info.port  # the effective port, also when TEST_DATABASE_URL itself names none
     parts = conninfo_to_dict(test_db_url)
-    monkeypatch.setenv("PGPORT", str(parts.pop("port")))
+    parts.pop("port", None)
+    monkeypatch.setenv("PGPORT", str(port))
     monkeypatch.setattr(cli, "DATABASE_URL", make_conninfo(**parts))
     seen = {}
     monkeypatch.setattr(cli.subprocess, "run",
