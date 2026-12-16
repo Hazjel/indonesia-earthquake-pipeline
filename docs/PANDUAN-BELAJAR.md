@@ -28,19 +28,29 @@ Label hijau **built** berarti sudah dibangun. Label abu-abu **planned** berarti 
 uv run --with matplotlib python docs/make_pipeline_diagram.py
 ```
 
-Cara membaca langkahnya:
+**Arti simbol** (simbol standar di diagram data engineering):
 
-1. **Data sources.** Ada dua sumber dengan sifat berbeda. USGS punya riwayat panjang dan datanya bisa direvisi. BMKG hanya menampilkan sekitar 15 gempa terbaru, dalam format teks.
-2. **Extract.** Python mengambil data: snapshot BMKG, backfill USGS per tahun, dan incremental USGS dengan watermark.
-3. **Landing zone.** Respons disimpan apa adanya sebagai file dan tidak pernah diubah. Dari file inilah semua tabel bisa dibangun ulang.
-4. **Raw layer.** File divalidasi, lalu di-upsert ke PostgreSQL. Menjalankan ulang tidak membuat data ganda.
-5. **Clean, enrich, match (dbt).** Data dirapikan, setiap gempa diberi provinsi lewat peta, dan gempa yang sama di USGS dan BMKG dicocokkan.
-6. **Marts + tests (dbt).** Tabel akhir berbentuk skema bintang. Kalau tes mutu data gagal, run ikut gagal dan data rusak tidak sampai ke dashboard.
-7. **Serve.** Dashboard Streamlit untuk pengguna.
-8. **Orchestration (Airflow).** Menjalankan langkah 2–7 secara otomatis sesuai jadwal, mengulang kalau gagal, dan menyimpan log.
-9. **CI (GitHub Actions).** Setiap perubahan kode otomatis dites.
+| Simbol | Artinya |
+|---|---|
+| Rak server | Sumber data berupa API |
+| Tumpukan dokumen `{ }` | File JSON mentah di landing zone |
+| **Tabung (cylinder)** | Database atau tabel di dalam warehouse |
+| Monitor dengan grafik | Dashboard untuk pengguna |
+| Pita jam di atas | Orkestrator yang menjalankan semuanya sesuai jadwal |
 
-Pola ini, yaitu sumber → landing → raw → staging → marts → penyajian, dijalankan oleh orkestrator dan dijaga oleh tes. Polanya sama dengan yang dipakai di perusahaan; yang berbeda hanya alatnya.
+Cara membacanya, dari kiri ke kanan:
+
+1. **SOURCES.** USGS punya riwayat sejak 2016 dan datanya bisa direvisi. BMKG hanya menampilkan sekitar 15 gempa terbaru.
+2. **EXTRACT.** Python mengambil data dari kedua API dan menyimpannya apa adanya sebagai file di **landing zone**.
+3. **LOAD.** File divalidasi, lalu di-upsert ke tabung **raw** di PostgreSQL. Menjalankan ulang tidak membuat data ganda.
+4. **TRANSFORM.** dbt mengubah **raw → staging → marts**:
+   - di **staging**, data dirapikan, setiap gempa diberi provinsi, dan gempa yang sama di USGS dan BMKG dicocokkan;
+   - **marts** adalah tabel akhir berbentuk skema bintang, siap dianalisis.
+   - Tes mutu data menjaga supaya data rusak tidak lolos.
+5. **SERVE.** Dashboard Streamlit membaca dari tabel marts.
+6. **Apache Airflow** (pita atas) menjalankan langkah 2–5 otomatis sesuai jadwal. **CI** (bawah) mengetes setiap perubahan kode.
+
+**ETL atau ELT?** Urutan di gambar adalah **E → L → T**: data dimuat dulu, baru diubah di dalam warehouse. Itu disebut **ELT**, varian modern dari ETL. Bedanya dijelaskan di Konsep 1 di bawah. Saat wawancara, "pipeline ETL" tetap dipakai sebagai istilah umum.
 
 | Tahap | Isi | Status |
 |---|---|---|
