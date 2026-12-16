@@ -1,22 +1,14 @@
-"""Landing is tested on disk. Loading needs Postgres (`docker compose up -d db`); skipped without it.
-
-DB tests run inside one transaction that is rolled back, so they never change your data.
-Their fixtures get test-only keys (USGS ids "test-...", BMKG year 1999), so a first load is a real insert
-even on a database that already holds the real events.
-"""
+"""Landing is tested on disk. Loading uses the separate test database (see conftest.py)."""
 
 import json
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 
-import psycopg
 import pytest
 
 from quake import raw
 
 FIXTURES = Path(__file__).parent / "fixtures"
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://quake:quake@localhost:5433/quake")
 T0 = datetime(2026, 12, 16, 10, 0, 0, tzinfo=UTC)
 
 
@@ -32,18 +24,6 @@ def test_land_same_content_once_and_in_time_order(tmp_path):
     assert changed.name.startswith("102000_")
     assert sorted(tmp_path.rglob("*.json")) == [first, changed]  # sorted == fetch order
     assert not list(tmp_path.rglob("*.tmp"))  # temp file was renamed away
-
-
-@pytest.fixture
-def conn():
-    try:
-        c = psycopg.connect(DATABASE_URL, connect_timeout=3)
-    except psycopg.OperationalError:
-        pytest.skip("Postgres not reachable; run `docker compose up -d db`")
-    raw.ensure_schema(c)
-    yield c
-    c.rollback()
-    c.close()
 
 
 def usgs_doc():
@@ -143,7 +123,7 @@ def test_land_reuses_only_the_latest_identical_file(tmp_path):
 def test_bmkg_file_name_must_name_a_known_feed(conn, tmp_path):
     day = tmp_path / "bmkg" / "2026-12-16"
     day.mkdir(parents=True)
-    legacy = day / "autogempa_b851d0559c23.json"  # pre-db177a3 naming: would read the hash as the feed
+    legacy = day / "autogempa_b851d0559c23.json"  # naming from before db177a3: never published, all files renamed
     legacy.write_text(json.dumps(bmkg_doc("autogempa")))
     with pytest.raises(ValueError):
         raw.load_file(conn, legacy)
@@ -161,3 +141,16 @@ def test_checkpoint_never_moves_backwards(conn):
     raw.set_state(conn, "test-checkpoint", T0.replace(hour=11))
     raw.set_state(conn, "test-checkpoint", T0)  # an older run finishing last
     assert raw.get_state(conn, "test-checkpoint") == T0.replace(hour=11)
+
+
+def test_payload_the_database_rejects_is_quarantined_and_the_session_recovers(conn, tmp_path):
+    # Valid JSON, valid fields, but a NUL character that PostgreSQL's jsonb refuses.
+    from quake.__main__ import load
+
+    doc = usgs_doc()
+    doc["features"][0]["properties"]["note"] = "a" + chr(0) + "b"
+    bad = raw.land(tmp_path, "usgs", "bad", json.dumps(doc).encode())
+    assert load(conn, bad, quarantine=True) is False
+    assert bad.with_name(bad.name + ".bad").exists()
+    good = raw.land(tmp_path, "usgs", "good", json.dumps(usgs_doc()).encode())
+    assert load(conn, good, quarantine=True) is True  # the failed transaction was rolled back

@@ -8,6 +8,7 @@ Loading always reads from a landed file, so the database can be rebuilt by repla
 
 import hashlib
 import json
+import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -148,10 +149,10 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
         rows = [{**e.model_dump(), "payload": Jsonb(item)} for e, item in usgs.parse(doc)]
     elif source == "bmkg":
         sql = UPSERT_BMKG
-        parts = path.stem.split("_")  # <HHMMSS>_<feed>_<hash>
-        if len(parts) != 3 or parts[1] not in bmkg.FEEDS:
-            raise ValueError(f"not a <HHMMSS>_<feed>_<hash>.json file name: {path.name}")
-        feed = parts[1]
+        name = re.fullmatch(r"\d{6}_([a-z]+)_[0-9a-f]{12}", path.stem)  # <HHMMSS>_<feed>_<hash>
+        if not name or name[1] not in bmkg.FEEDS:
+            raise ValueError(f"not a <HHMMSS>_<known feed>_<12-hex hash>.json file name: {path.name}")
+        feed = name[1]
         events = bmkg.parse_feed(doc)
         times = [e.time_utc for e, _ in events]
         if len(times) != len(set(times)):
@@ -167,7 +168,12 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
     if not rows:
         return 0, 0
     cur = conn.cursor()
-    cur.executemany(sql, rows, returning=True)
-    # each statement returns one row (inserted = true/false), or none when the upsert's WHERE skipped it
-    inserted = sum(row[0] for _ in cur.results() for row in cur)
+    try:
+        cur.executemany(sql, rows, returning=True)
+        # each statement returns one row (inserted = true/false), or none when the upsert's WHERE skipped it
+        inserted = sum(row[0] for _ in cur.results() for row in cur)
+    except psycopg.DataError as exc:
+        # SQLSTATE class 22: Postgres refused a value (e.g. a \u0000 inside jsonb). That is bad input, not an outage.
+        # Connection and other database errors are not caught: they must stop the run.
+        raise ValueError(f"database rejected a value in {path.name}: {exc}") from exc
     return len(rows), inserted
