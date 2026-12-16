@@ -59,7 +59,17 @@ def test_time_without_timezone_is_rejected():
         BmkgEvent.model_validate({**autogempa(), "DateTime": "2026-12-16T07:47:27"})
 
 
-@pytest.mark.parametrize(("field", "value"), [("Magnitude", "nan"), ("Kedalaman", "inf km"), ("Lintang", "8.33 BT")])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("Magnitude", "nan"), ("Kedalaman", "inf km"), ("Lintang", "8.33 BT"), ("Lintang", None), ("Bujur", 120.39),
+     ("Kedalaman", "10 km deep")],
+)
 def test_invalid_values_fail_validation(field, value):
     with pytest.raises(ValidationError):
         BmkgEvent.model_validate({**autogempa(), field: value})
+
+
+@pytest.mark.parametrize("doc", [{}, {"Infogempa": None}, [], "html"])
+def test_parse_feed_rejects_broken_envelope(doc):
+    with pytest.raises(ValueError):
+        parse_feed(doc)

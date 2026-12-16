@@ -101,3 +101,12 @@ def test_parse_rejects_broken_envelope(doc):
 
 def test_parse_accepts_empty_result():
     assert parse({"features": []}) == []
+
+
+def test_parse_turns_malformed_features_into_value_errors():
+    good = json.loads((FIXTURES / "usgs_sample.json").read_text(encoding="utf-8"))["features"][0]
+    no_props = {k: v for k, v in good.items() if k != "properties"}
+    absurd_time = {**good, "properties": {**good["properties"], "time": 10**30}}
+    for feature in (no_props, absurd_time, "x"):
+        with pytest.raises(ValueError):
+            parse({"features": [feature]})

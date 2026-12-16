@@ -129,3 +129,35 @@ def test_invalid_response_is_quarantined(conn, tmp_path):
     assert not path.exists()
     assert path.with_name(path.name + ".bad").exists()
     assert not list(tmp_path.glob("*/*/*.json"))
+
+
+def test_land_reuses_only_the_latest_identical_file(tmp_path):
+    a, b = b'{"v": "A"}', b'{"v": "B"}'
+    first_a = raw.land(tmp_path, "bmkg", "autogempa", a, now=T0)
+    raw.land(tmp_path, "bmkg", "autogempa", b, now=T0.replace(minute=10))
+    third = raw.land(tmp_path, "bmkg", "autogempa", a, now=T0.replace(minute=20))
+    assert third != first_a  # A -> B -> A: the second A is a new, later file...
+    assert max(tmp_path.glob("*/*/*.json")) == third  # ...so replay ends on A, like the live run
+
+
+def test_bmkg_file_name_must_name_a_known_feed(conn, tmp_path):
+    day = tmp_path / "bmkg" / "2026-12-16"
+    day.mkdir(parents=True)
+    legacy = day / "autogempa_b851d0559c23.json"  # pre-db177a3 naming: would read the hash as the feed
+    legacy.write_text(json.dumps(bmkg_doc("autogempa")))
+    with pytest.raises(ValueError):
+        raw.load_file(conn, legacy)
+
+
+def test_bmkg_snapshot_with_two_events_in_the_same_second_is_rejected(conn, tmp_path):
+    doc = bmkg_doc("gempaterkini")
+    first, second = doc["Infogempa"]["gempa"][:2]
+    second["DateTime"] = first["DateTime"]  # a different quake, same origin second
+    with pytest.raises(ValueError):
+        raw.load_file(conn, raw.land(tmp_path, "bmkg", "gempaterkini", json.dumps(doc).encode()))
+
+
+def test_checkpoint_never_moves_backwards(conn):
+    raw.set_state(conn, "test-checkpoint", T0.replace(hour=11))
+    raw.set_state(conn, "test-checkpoint", T0)  # an older run finishing last
+    assert raw.get_state(conn, "test-checkpoint") == T0.replace(hour=11)

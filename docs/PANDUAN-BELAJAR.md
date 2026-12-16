@@ -2,7 +2,7 @@
 
 Panduan ini untuk kamu, pemilik proyek. Tujuannya supaya kamu **paham setiap bagian** dan bisa menjelaskannya saat wawancara. Bacalah per tahap setelah tahap itu selesai dibangun, lalu kerjakan latihannya.
 
-Rujukan kode ditulis sebagai `file:baris`, misalnya `src/quake/raw.py:116`. Buka file itu di editor dan lompat ke baris tersebut.
+Rujukan kode ditulis sebagai `file:baris`, misalnya `src/quake/raw.py:118`. Buka file itu di editor dan lompat ke baris tersebut.
 
 ---
 
@@ -73,7 +73,7 @@ Cara membacanya, dari kiri ke kanan:
 | `src/quake/raw.py` | Menyimpan respons ke file, lalu memuatnya ke tabel `raw.*` di Postgres |
 | `src/quake/__main__.py` | Perintah `uv run quake ...` |
 | `docker-compose.yml` | Database PostgreSQL + PostGIS di Docker |
-| `tests/` | 37 tes `pytest` |
+| `tests/` | 54 tes `pytest` |
 
 ### Cara menjalankan
 
@@ -104,8 +104,8 @@ Hasil saat dibangun (16 Des 2026):
 - **ELT** (*Extract, Load, Transform*): data diambil, **disimpan apa adanya**, baru diubah di dalam warehouse. Ini pola modern karena penyimpanan murah dan data asli bisa diproses ulang kapan saja.
 
 Proyek ini memakai **ELT**. Data mentah disimpan di dua tempat:
-- **File di landing zone** berisi **respons API lengkap**, disimpan byte demi byte (`src/quake/raw.py:116`).
-- **Kolom `payload`** di tabel raw berisi **JSON asli dari setiap gempa**, satu item per baris (`src/quake/raw.py:137`). Isinya bukan respons lengkap.
+- **File di landing zone** berisi **respons API lengkap**, disimpan byte demi byte (`src/quake/raw.py:118`).
+- **Kolom `payload`** di tabel raw berisi **JSON asli dari setiap gempa**, satu item per baris (`src/quake/raw.py:142`). Isinya bukan respons lengkap.
 
 Transformasi yang sesungguhnya baru dilakukan di M2 dengan dbt. Karena itu raw sengaja **tidak menyaring magnitudo** (`src/quake/usgs.py:13`): menyaring termasuk transformasi.
 
@@ -113,28 +113,30 @@ Ada sedikit "T" di awal, yaitu validasi dan konversi tipe dengan pydantic. Tujua
 
 ### Konsep 2: Landing zone dan replay
 
-`data/raw/<sumber>/<tanggal UTC>/<HHMMSS>_<nama>_<hash>.json` adalah **landing zone**, tempat pertama data mendarat. Database tidak pernah diisi langsung dari API, selalu dari file ini (`src/quake/raw.py:137`). Keuntungannya:
-- **Replay.** Kalau tabel rusak atau logikanya berubah, jalankan `uv run quake reload` untuk membangun ulang semuanya dari file. Awalan jam (`HHMMSS`) membuat file terurut sesuai waktu pengambilan, jadi replay memuat snapshot lama dulu, lalu yang baru. Hasil akhirnya sama dengan saat data diambil secara langsung.
+`data/raw/<sumber>/<tanggal UTC>/<HHMMSS>_<nama>_<hash>.json` adalah **landing zone**, tempat pertama data mendarat. Database tidak pernah diisi langsung dari API, selalu dari file ini (`src/quake/raw.py:142`). Keuntungannya:
+- **Replay.** Kalau tabel rusak atau logikanya berubah, jalankan `uv run quake reload` untuk membangun ulang tabel gempa dari file. Awalan jam (`HHMMSS`) membuat file terurut sesuai waktu pengambilan, jadi replay memuat snapshot lama dulu, lalu yang baru, dan versi terakhir yang menang. Ada dua catatan:
+  - Checkpoint (Konsep 6) **tidak** ikut dibangun ulang. Setelah reload ke database kosong, jalankan `uv run quake backfill` sekali untuk membuatnya.
+  - Dua respons berbeda untuk feed yang sama **dalam detik yang sama** diurutkan menurut hash, bukan waktu. Ini hanya bisa terjadi kalau dua run berjalan bersamaan, dan orkestrator kita nanti tidak menjalankan run bersamaan.
 - **Lineage.** Setiap baris di tabel raw punya kolom `source_file`, jadi kita tahu baris itu berasal dari file mana.
-- **Penulisan atomik.** File ditulis ke `*.tmp` dulu, baru diganti namanya (`src/quake/raw.py:133`). Kalau proses mati di tengah penulisan, tidak akan ada file `.json` setengah jadi.
+- **Penulisan atomik.** File ditulis ke file sementara dengan nama unik dulu, baru diganti namanya (`src/quake/raw.py:138`). Kalau proses mati di tengah penulisan, tidak akan ada file `.json` setengah jadi, walau ada dua proses yang menulis sekaligus.
 
 ### Konsep 3: Idempotency (paling penting!)
 
 **Idempotent** artinya: menjalankan sesuatu sekali atau sepuluh kali hasilnya sama. Di dunia nyata pipeline sering diulang, misalnya karena error, jaringan putus, atau backfill dijalankan ulang. Kalau tidak idempotent, datanya jadi ganda dan semua angka di dashboard salah.
 
 Di proyek ini idempotency dijamin di dua tempat:
-1. **File** (`src/quake/raw.py:126`): nama file memuat *hash* (sidik jari) isinya. Respons dengan isi yang sama persis, untuk sumber, nama feed, dan **tanggal UTC yang sama**, hanya disimpan sekali. Ini biasa terjadi kalau belum ada gempa baru. Setelah pukul 00.00 UTC (07.00 WIB), respons yang sama akan disimpan lagi sekali di folder tanggal baru.
-2. **Tabel:** setiap tabel punya *primary key*, yaitu `event_id` untuk USGS (`src/quake/raw.py:23`) dan `(feed, event_time_utc)` untuk BMKG (`src/quake/raw.py:54`). Data dimasukkan dengan **upsert** (lihat Konsep 4), bukan `INSERT` biasa.
+1. **File** (`src/quake/raw.py:131`): nama file memuat *hash* (sidik jari) isinya. Kalau respons baru **sama persis dengan file terakhir** untuk feed itu di hari yang sama (tanggal UTC), file lama dipakai ulang dan tidak ada file baru. Ini biasa terjadi kalau belum ada gempa baru. Kalau feed berubah A → B lalu kembali ke A, A yang kedua disimpan sebagai file baru, supaya replay juga berakhir di A. Setelah pukul 00.00 UTC (07.00 WIB), respons yang sama disimpan lagi sekali di folder tanggal baru.
+2. **Tabel:** setiap tabel punya *primary key*, yaitu `event_id` untuk USGS (`src/quake/raw.py:24`) dan `(feed, event_time_utc)` untuk BMKG (`src/quake/raw.py:55`). Data dimasukkan dengan **upsert** (lihat Konsep 4), bukan `INSERT` biasa.
 
 Buktinya ada di tes `tests/test_raw.py:77`: pemuatan pertama harus menambah semua baris, dan pemuatan kedua harus menambah **nol** baris.
 
 ### Konsep 4: Upsert (insert atau update)
 
-**Upsert** artinya: kalau barisnya belum ada, *insert*; kalau sudah ada, *update*. Di PostgreSQL ditulis `INSERT ... ON CONFLICT ... DO UPDATE` (`src/quake/raw.py:75`).
+**Upsert** artinya: kalau barisnya belum ada, *insert*; kalau sudah ada, *update*. Di PostgreSQL ditulis `INSERT ... ON CONFLICT ... DO UPDATE` (`src/quake/raw.py:76`).
 
 Kasus nyatanya: USGS sering **merevisi** gempa. Magnitudo 4,3 bisa diubah jadi 4,5 beberapa jam kemudian, dan setiap revisi menaikkan kolom `updated`. Di proyek ini:
 - Revisi menimpa baris lama, bukan menambah baris baru.
-- Ada syarat `where t.updated_utc < excluded.updated_utc` (`src/quake/raw.py:81`): data hanya ditimpa kalau versinya **lebih baru**. Jadi saat replay file lama, revisi terbaru tidak tertimpa versi usang.
+- Ada syarat `where t.updated_utc < excluded.updated_utc` (`src/quake/raw.py:82`): data hanya ditimpa kalau versinya **lebih baru**. Jadi saat replay file lama, revisi terbaru tidak tertimpa versi usang.
 
 Tes: `tests/test_raw.py:84`.
 
@@ -142,9 +144,9 @@ Tes: `tests/test_raw.py:84`.
 
 **Backfill** artinya mengisi data masa lalu. USGS punya riwayat bertahun-tahun, tapi satu query maksimal 20.000 event. Dari 2016 sampai sekarang ada 23.905 event, jadi satu query pasti **ditolak**.
 
-Solusinya: pecah rentang waktu menjadi **jendela per tahun kalender** (`src/quake/usgs.py:83`). Setiap tahun berisi sekitar 2.000 event. Kalau satu tahun ternyata tetap lebih dari 20.000 (misalnya ada rentetan gempa susulan besar), jendela itu **dibelah dua** terus sampai cukup kecil (`src/quake/usgs.py:101`). Teknik ini disebut *bisection*, mirip binary search. Ada juga rem pengaman: jendela 1 detik tidak dibelah lagi, supaya prosesnya tidak berputar tanpa akhir (`src/quake/usgs.py:105`).
+Solusinya: pecah rentang waktu menjadi **jendela per tahun kalender** (`src/quake/usgs.py:86`). Setiap tahun berisi sekitar 2.000 event. Kalau satu tahun ternyata tetap lebih dari 20.000 (misalnya ada rentetan gempa susulan besar), jendela itu **dibelah dua** terus sampai cukup kecil (`src/quake/usgs.py:104`). Teknik ini disebut *bisection*, mirip binary search. Ada juga rem pengaman: jendela 1 detik tidak dibelah lagi, supaya prosesnya tidak berputar tanpa akhir (`src/quake/usgs.py:108`).
 
-Setiap jendela di-*commit* sendiri (`src/quake/__main__.py:43`). Kalau backfill mati di tahun 2021, data 2016–2020 tetap aman, dan menjalankan ulang aman karena prosesnya idempotent.
+Setiap jendela di-*commit* sendiri (`src/quake/__main__.py:51`). Kalau backfill mati di tahun 2021, data 2016–2020 tetap aman, dan menjalankan ulang aman karena prosesnya idempotent.
 
 Tes: `tests/test_usgs.py:28` mensimulasikan API dengan satu tahun berisi 70.000 gempa.
 
@@ -152,34 +154,45 @@ Tes: `tests/test_usgs.py:28` mensimulasikan API dengan satu tahun berisi 70.000 
 
 Setelah backfill, kita tidak perlu mengambil ulang 10 tahun data setiap jam. Cukup ambil **yang berubah sejak terakhir kali**. Ini disebut **incremental load**.
 
-Caranya pakai **checkpoint** (juga disebut *watermark*), yaitu penanda "sampai kapan data sudah aman kita punya". Checkpoint disimpan di tabel `raw.ingest_state` (`src/quake/raw.py:58`) dan dikirim ke USGS sebagai parameter `updatedafter`. USGS lalu hanya mengirim event yang baru atau yang direvisi.
+Caranya pakai **checkpoint** (juga disebut *watermark*), yaitu penanda "sampai kapan data sudah aman kita punya". Checkpoint disimpan di tabel `raw.ingest_state` (`src/quake/raw.py:59`) dan dikirim ke USGS sebagai parameter `updatedafter`. USGS lalu hanya mengirim event yang baru atau yang direvisi.
 
-Ada tiga aturan penting, dan semuanya berasal dari review kode:
-1. **Checkpoint hanya maju kalau seluruh run sukses** (`src/quake/__main__.py:114`). Kalau run gagal di tengah, checkpoint tetap di posisi lama, jadi run berikutnya mengulang dari sana. Ini aman karena prosesnya idempotent. Versi pertama memakai `max(updated)` dari tabel, yang bisa maju walau sebagian data belum masuk.
-2. **Sedikit tumpang tindih.** Yang ditanyakan ke USGS adalah "berubah sejak checkpoint dikurangi 1 jam" (`src/quake/__main__.py:24`). Selisih jam antara laptop dan server USGS jadi tidak masalah. Data yang terambil dua kali tidak jadi ganda berkat upsert.
-3. **Rentang waktu dihitung dari checkpoint**, bukan dari hari ini (`src/quake/__main__.py:112`). Kalau pipeline mati 40 hari, run berikutnya tetap mengambil gempa yang terjadi selama 40 hari itu.
+Ada **dua mode**, dan masing-masing punya checkpoint sendiri (`src/quake/__main__.py:27`):
 
-Keterbatasan: incremental biasa hanya memeriksa revisi gempa sampai **30 hari** sebelum checkpoint. Untuk menangkap revisi gempa yang lebih tua, jalankan sesekali `uv run quake usgs --lookback-days 4000` (`src/quake/__main__.py:75`). Perintah ini memeriksa seluruh riwayat, tapi hanya mengambil yang berubah. Di M3, Airflow akan menjadwalkannya, misalnya seminggu sekali.
+| Perintah | Jadwal (M3) | Yang diperiksa |
+|---|---|---|
+| `uv run quake usgs` | tiap jam | gempa 30 hari terakhir yang baru atau berubah |
+| `uv run quake usgs --full` | tiap minggu | **seluruh** riwayat sejak 2016, tapi hanya yang berubah |
+
+Kenapa checkpoint-nya dipisah? Kalau keduanya memakai checkpoint yang sama, run per jam akan terus memajukannya. Akibatnya run mingguan hanya melihat perubahan satu jam terakhir, dan revisi gempa lama tidak pernah tertangkap. Bug ini sempat ada dan ditemukan saat review kedua. Tesnya: `tests/test_cli.py:89`.
+
+Aturan penting lainnya, semuanya berasal dari review kode:
+1. **Checkpoint hanya maju kalau seluruh run sukses** (`src/quake/__main__.py:123`). Kalau run gagal di tengah, checkpoint tetap di posisi lama, jadi run berikutnya mengulang dari sana. Ini aman karena prosesnya idempotent. Tes: `tests/test_cli.py:71`.
+2. **Checkpoint tidak pernah mundur** (`src/quake/raw.py:113`), walau run yang lebih lama selesai belakangan.
+3. **Sedikit tumpang tindih.** Yang ditanyakan ke USGS adalah "berubah sejak checkpoint dikurangi 1 jam" (`src/quake/__main__.py:30`). Ini menyerap selisih jam laptop vs server USGS, atau keterlambatan indeks, **sampai 1 jam**. Selisih yang lebih besar tetap bisa membuat perubahan terlewat. Data yang terambil dua kali tidak jadi ganda berkat upsert.
+4. **Rentang waktu dihitung dari checkpoint**, bukan dari hari ini (`src/quake/__main__.py:121`). Kalau pipeline mati 40 hari, run berikutnya tetap mengambil gempa yang terjadi selama 40 hari itu.
+5. **Hanya backfill penuh (sejak 2016 sampai sekarang) yang memulai checkpoint** (`src/quake/__main__.py:127`). Backfill sebagian, misalnya untuk memperbaiki beberapa bulan, tidak boleh membuat sistem mengira riwayatnya sudah lengkap. Tes: `tests/test_cli.py:58`.
 
 ### Konsep 7: Sumber tanpa riwayat (BMKG) = snapshot
 
 BMKG hanya menampilkan sekitar 15 gempa terbaru, dan yang lama hilang dari daftar. Supaya punya riwayat, kita **memotret (snapshot)** feed BMKG secara rutin, lalu menggabungkannya. Karena dua snapshot berurutan sebagian besar berisi gempa yang sama, idempotency (Konsep 3) mencegah duplikat.
 
-Kolom `first_loaded_at` dan `last_loaded_at` mencatat kapan baris itu **pertama dan terakhir dimuat** ke database. Saat ingest langsung, nilainya kira-kira sama dengan waktu snapshot. Saat `reload`, nilainya menjadi waktu reload. Waktu snapshot yang sebenarnya ada di nama file (`HHMMSS`) yang dirujuk kolom `source_file`.
+Kolom `first_loaded_at` dan `last_loaded_at` mencatat kapan baris itu **pertama dan terakhir dimuat** ke database. Saat ingest langsung, nilainya kira-kira sama dengan waktu snapshot. Saat `reload` ke tabel yang sudah berisi data, `first_loaded_at` tetap, sedangkan `last_loaded_at` berubah menjadi waktu reload. Saat reload ke database kosong, keduanya menjadi waktu reload. Waktu snapshot yang sebenarnya ada di nama file (`HHMMSS`) yang dirujuk kolom `source_file`.
+
+Karena BMKG tidak punya ID, dua gempa berbeda di detik yang sama akan berbagi kunci. Kasus ini belum pernah terlihat. Kalau sampai terjadi dalam satu snapshot, file itu ditolak dan dikarantina (`src/quake/raw.py:160`), supaya tidak ada gempa yang hilang diam-diam.
 
 ### Konsep 8: Validasi skema dan UTC
 
-Data dari luar tidak bisa dipercaya begitu saja. BMKG mengirim teks seperti `"3.00 LU"`, `"10 km"`, dan `"5.4"`. Model pydantic `BmkgEvent` (`src/quake/bmkg.py:50`):
-- mengubah `"8.89 LS"` menjadi `-8.89` dan `"10 km"` menjadi `10.0` (`src/quake/bmkg.py:25`, `src/quake/bmkg.py:42`);
+Data dari luar tidak bisa dipercaya begitu saja. BMKG mengirim teks seperti `"3.00 LU"`, `"10 km"`, dan `"5.4"`. Model pydantic `BmkgEvent` (`src/quake/bmkg.py:57`):
+- mengubah `"8.89 LS"` menjadi `-8.89` dan `"10 km"` menjadi `10.0` (`src/quake/bmkg.py:32`, `src/quake/bmkg.py:49`);
 - memeriksa **sumbu**: lintang hanya boleh LU/LS dan bujur hanya BT/BB. Jadi `"8.33 BT"` di kolom lintang ditolak, begitu juga angka yang sudah bertanda seperti `"-8.33 LS"`;
-- menolak `NaN` dan tak hingga (`src/quake/bmkg.py:53`);
+- menolak `NaN` dan tak hingga (`src/quake/bmkg.py:60`);
 - **gagal keras** kalau formatnya berubah. Lebih baik pipeline berhenti dengan error yang jelas daripada diam-diam menyimpan data salah.
 
 Respons USGS juga dicek: harus berisi daftar `features` (`src/quake/usgs.py:57`). Daftar kosong `[]` sah, artinya memang tidak ada gempa.
 
 **Semua waktu disimpan dalam UTC:**
 - USGS memberi waktu dalam milidetik sejak 1970 (`src/quake/usgs.py:42`).
-- BMKG memberi teks ISO dengan zona waktu. Waktu tanpa zona **ditolak** (`AwareDatetime`, `src/quake/bmkg.py:55`).
+- BMKG memberi teks ISO dengan zona waktu. Waktu tanpa zona **ditolak** (`AwareDatetime`, `src/quake/bmkg.py:62`).
 - Konversi ke WIB hanya dilakukan saat ditampilkan, di dashboard nanti.
 
 Kenapa? Indonesia punya 3 zona waktu dan USGS memakai UTC. Kalau zona waktu dicampur, pencocokan gempa USGS dengan BMKG di M2 akan meleset berjam-jam.
@@ -187,11 +200,12 @@ Kenapa? Indonesia punya 3 zona waktu dan USGS memakai UTC. Kalau zona waktu dica
 ### Konsep 9: Kegagalan harus terlihat
 
 Pipeline yang gagal diam-diam lebih berbahaya daripada pipeline yang mati dengan jelas. Karena itu:
-- **Respons rusak dikarantina.** Contohnya halaman HTML "blocked" yang dikirim dengan status 200. File seperti ini tidak dimuat, melainkan diganti namanya menjadi `*.json.bad` (`src/quake/__main__.py:48`). Byte-nya tetap ada untuk diperiksa, dan `reload` tidak tersandung lagi oleh file itu.
+- **Respons rusak dikarantina.** Contohnya halaman HTML "blocked" yang dikirim dengan status 200, atau kolom yang tiba-tiba berisi `null`. File seperti ini tidak dimuat, melainkan diganti namanya menjadi `*.json.bad` (`src/quake/__main__.py:56`). Byte-nya tetap ada untuk diperiksa, dan `reload` tidak tersandung lagi oleh file itu.
+- **Data rusak dibedakan dari bug.** Parser mengubah semua masalah bentuk data menjadi `ValueError`, dan hanya error jenis itu yang dikarantina (`src/quake/__main__.py:33`). Error lain berarti ada bug di kode kita, jadi program langsung berhenti. Kalau tidak dibedakan, bug kecil di kode bisa membuat semua file bagus ikut dikarantina. Karena alasan yang sama, `reload` hanya melaporkan file rusak tanpa mengganti namanya.
 - **Satu feed BMKG yang rusak tidak menghentikan dua feed lainnya.** `reload` juga tetap memuat file lain kalau ada satu file rusak.
-- **Di akhir, perintah keluar dengan kode error** kalau ada yang gagal (`src/quake/__main__.py:125`). Orkestrator seperti Airflow (M3) membaca kode ini untuk menandai run sebagai gagal dan mengirim peringatan.
+- **Di akhir, perintah keluar dengan kode error** kalau ada yang gagal (`src/quake/__main__.py:138`). Orkestrator seperti Airflow (M3) membaca kode ini untuk menandai run sebagai gagal dan mengirim peringatan.
 
-Tes: `tests/test_raw.py:123`.
+Tes: `tests/test_raw.py:123` dan `tests/test_cli.py:97`.
 
 ### Konsep 10: Sopan pada API publik
 
@@ -212,7 +226,7 @@ Database juga hanya dibuka untuk laptop ini (`127.0.0.1:5433` di `docker-compose
    ```
 3. **Rusak datanya.** Di `tests/fixtures/bmkg_autogempa.json`, ubah `"Lintang":"8.33 LS"` menjadi `"8.33 BT"` (salah sumbu), lalu jalankan `uv run pytest`. Tes mana yang gagal, dan kenapa itu hal yang baik? Setelah itu kembalikan dengan `git checkout tests/fixtures`.
 4. **Uji batas.** Buka `tests/test_usgs.py:28`. Tahun padat berisi 70.000 gempa, dan tes mengharapkan tahun itu terbelah menjadi **4** bagian (70.000 → 35.000 → 17.500). Ubah menjadi `150_000`. Sebelum menjalankan tes, tebak dulu: jadi berapa bagian? Ubah angka `== 4` sesuai tebakanmu, lalu jalankan `uv run pytest tests/test_usgs.py`.
-5. **Lihat checkpoint.** Jalankan `uv run quake usgs`, lalu `select * from raw.ingest_state;`. Jalankan sekali lagi: berapa nilai yang berubah? Kenapa checkpoint tidak boleh maju kalau run gagal di tengah?
+5. **Lihat checkpoint.** Jalankan `uv run quake usgs`, lalu `select * from raw.ingest_state;`. Baris mana yang berubah, `usgs_updated_after` atau `usgs_full_updated_after`? Kenapa keduanya harus dipisah? Kenapa checkpoint tidak boleh maju kalau run gagal di tengah?
 6. **Pertanyaan pikir:** BMKG tidak punya ID gempa, jadi kita memakai `(feed, event_time_utc)` sebagai kunci. Apa yang terjadi kalau BMKG merevisi **waktu** sebuah gempa beberapa detik? (Jawabannya akan kita tangani di M2.)
 
 ### Pertanyaan wawancara (M1)
@@ -234,7 +248,7 @@ USGS maksimal 20.000 event per query, sedangkan 2016–sekarang ada 23.905. Saya
 - *Backfill* mengisi riwayat masa lalu, biasanya sekali atau saat ada perbaikan.
 - *Incremental* hanya mengambil yang berubah sejak checkpoint.
 
-Checkpoint saya simpan di tabel tersendiri dan **hanya dimajukan setelah seluruh run sukses**. Saya juga memberi tumpang tindih 1 jam, dan rentang waktunya dihitung dari checkpoint. Jadi run yang gagal, jam yang meleset, atau pipeline yang sempat mati tidak membuat data terlewat.
+Checkpoint saya simpan di tabel tersendiri dan **hanya dimajukan setelah seluruh run sukses**. Ada tumpang tindih 1 jam untuk menyerap selisih jam, dan rentang waktunya dihitung dari checkpoint, sehingga run yang gagal atau pipeline yang sempat mati tidak membuat data terlewat. Run per jam dan run mingguan (seluruh riwayat) punya checkpoint masing-masing. Kalau tidak dipisah, run per jam akan "menghabiskan" perubahan sebelum run mingguan sempat melihatnya. Ini bug yang sempat saya buat dan ditemukan lewat code review.
 
 **6. "Bagaimana mengumpulkan riwayat dari sumber yang hanya menampilkan data terbaru?"**
 Dengan snapshot berkala. Feed BMKG difoto rutin, dan setiap snapshot di-upsert dengan kunci alami `(feed, waktu gempa)`. Nama file diawali jam pengambilan, sehingga replay memuat snapshot sesuai urutan waktu dan versi terakhir yang menang.

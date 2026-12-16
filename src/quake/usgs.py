@@ -56,7 +56,10 @@ def parse(doc: dict) -> list[tuple[UsgsEvent, dict]]:
     features = doc.get("features") if isinstance(doc, dict) else None
     if not isinstance(features, list):  # [] is a valid empty result; anything else is a broken response
         raise ValueError("USGS response has no 'features' list")
-    return [(UsgsEvent.from_feature(f), f) for f in features]
+    try:
+        return [(UsgsEvent.from_feature(f), f) for f in features]
+    except (KeyError, TypeError, AttributeError, OverflowError, OSError) as exc:  # missing keys, bad types, absurd epochs
+        raise ValueError(f"malformed USGS feature: {exc!r}") from exc
 
 
 def fetch(client: httpx.Client, start: datetime, end: datetime, updated_after: datetime | None = None) -> bytes:

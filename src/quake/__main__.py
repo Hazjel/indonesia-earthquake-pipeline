@@ -1,7 +1,8 @@
 """Command line entry point: `uv run quake <command>`.
 
     bmkg      snapshot the three BMKG feeds
-    usgs      incremental: USGS events added or revised since the last successful run
+    usgs      incremental: USGS events added or revised since the last successful run (last 30 days)
+    usgs --full   same, over the whole history since 2016 (weekly), with its own checkpoint
     backfill  USGS history in yearly windows (default 2016-01-01 .. now)
     reload    replay every file in data/raw into the raw tables
 """
@@ -20,9 +21,16 @@ from quake import bmkg, raw, usgs
 DATA_DIR = Path(os.environ.get("QUAKE_DATA_DIR", "data/raw"))
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://quake:quake@localhost:5433/quake")
 
-CHECKPOINT = "usgs_updated_after"  # row in raw.ingest_state
-OVERLAP = timedelta(hours=1)  # re-ask a little: covers clock skew and late-indexed updates; upserts make it harmless
-DATA_ERRORS = (ValueError, KeyError, TypeError)  # bad JSON or schema (pydantic's ValidationError is a ValueError)
+BASELINE_START = datetime(2016, 1, 1, tzinfo=UTC)  # history the project promises to hold
+# Checkpoints (rows in raw.ingest_state). Each mode has its own, so the hourly run cannot hide changes
+# from the weekly full check.
+CHECKPOINT = "usgs_updated_after"  # hourly: events from the last LOOKBACK
+CHECKPOINT_FULL = "usgs_full_updated_after"  # weekly --full: the whole history since BASELINE_START
+LOOKBACK = timedelta(days=30)
+OVERLAP = timedelta(hours=1)  # re-ask a little: absorbs up to 1 h of clock skew or late indexing; upserts make it harmless
+# Parsers turn every malformed response into ValueError (pydantic's ValidationError and JSON errors are ValueErrors).
+# Anything else is a bug in our code and must crash, not quarantine good data.
+DATA_ERRORS = (ValueError,)
 
 log = logging.getLogger("quake")
 
@@ -72,12 +80,11 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("bmkg")
     incremental = sub.add_parser("usgs")
     incremental.add_argument(
-        "--lookback-days", type=int, default=30,
-        help="also catch revisions of events up to this many days older than the checkpoint "
-             "(use a large value, e.g. 4000, for an occasional full reconciliation)",
+        "--full", action="store_true",
+        help="check the whole history since 2016 for revisions (run weekly), not just the last 30 days",
     )
     backfill = sub.add_parser("backfill")
-    backfill.add_argument("--start", type=utc, default=datetime(2016, 1, 1, tzinfo=UTC))
+    backfill.add_argument("--start", type=utc, default=BASELINE_START)
     backfill.add_argument("--end", type=utc, default=None, help="default: now")
     sub.add_parser("reload")
     args = parser.parse_args(argv)
@@ -106,17 +113,23 @@ def main(argv: list[str] | None = None) -> None:
                     ok = False
                 failed += not ok
         elif args.command == "usgs":
-            checkpoint = raw.get_state(conn, CHECKPOINT)
+            name = CHECKPOINT_FULL if args.full else CHECKPOINT
+            checkpoint = raw.get_state(conn, name)
             if checkpoint is None:
-                raise SystemExit("no USGS checkpoint yet: run `quake backfill` first")
-            run_usgs(conn, client, checkpoint - timedelta(days=args.lookback_days), now,
-                     updated_after=checkpoint - OVERLAP)
-            raw.set_state(conn, CHECKPOINT, now)  # only reached when every window loaded
+                raise SystemExit("no USGS checkpoint yet: run a full `quake backfill` (from 2016, up to now) first")
+            # Start from the checkpoint, not from today, so an outage longer than LOOKBACK is still covered.
+            start = BASELINE_START if args.full else min(checkpoint, now) - LOOKBACK
+            run_usgs(conn, client, start, now, updated_after=checkpoint - OVERLAP)
+            raw.set_state(conn, name, now)  # only reached when every window loaded
             conn.commit()
         elif args.command == "backfill":
             run_usgs(conn, client, args.start, args.end or now)
-            if args.end is None and raw.get_state(conn, CHECKPOINT) is None:
-                raw.set_state(conn, CHECKPOINT, now)  # history is complete up to now: incremental starts here
+            if args.start <= BASELINE_START and args.end is None:
+                # The full history is now in place: both incremental modes may start from here.
+                # A narrower backfill (repair of some months) never sets a checkpoint.
+                for name in (CHECKPOINT, CHECKPOINT_FULL):
+                    if raw.get_state(conn, name) is None:
+                        raw.set_state(conn, name, now)
                 conn.commit()
         elif args.command == "reload":
             for path in sorted(DATA_DIR.glob("*/*/*.json")):  # <HHMMSS>_ prefix -> chronological within a day

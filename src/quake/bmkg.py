@@ -22,8 +22,15 @@ LATITUDE = {"LU": 1, "LS": -1}  # Lintang Utara / Lintang Selatan
 LONGITUDE = {"BT": 1, "BB": -1}  # Bujur Timur / Bujur Barat
 
 
+def _two_words(text: Any) -> list[str]:
+    """'3.00 LU' -> ['3.00', 'LU']. Anything else (null, a number, three words) is a ValueError."""
+    if not isinstance(text, str) or len(text.split()) != 2:
+        raise ValueError(f"expected '<number> <unit>', got {text!r}")
+    return text.split()
+
+
 def _coord(text: str, hemispheres: dict[str, int]) -> float:
-    value, suffix = text.split()
+    value, suffix = _two_words(text)
     if suffix not in hemispheres or value[0] in "+-":  # wrong axis ("8.33 BT" as latitude) or a sign twice
         raise ValueError(f"unexpected coordinate {text!r}")
     return hemispheres[suffix] * float(value)
@@ -41,7 +48,7 @@ def parse_lon(text: str) -> float:
 
 def parse_km(text: str) -> float:
     """'10 km' -> 10.0"""
-    value, unit = text.split()
+    value, unit = _two_words(text)
     if unit != "km":
         raise ValueError(f"unexpected unit in {text!r}")
     return float(value)
@@ -68,7 +75,10 @@ class BmkgEvent(BaseModel):
 
 def parse_feed(doc: dict[str, Any]) -> list[tuple[BmkgEvent, dict]]:
     """Validate a feed response. Returns (parsed, original) pairs so raw keeps the payload untouched."""
-    gempa = doc["Infogempa"]["gempa"]
+    try:
+        gempa = doc["Infogempa"]["gempa"]
+    except (KeyError, TypeError) as exc:  # any malformed response surfaces as ValueError
+        raise ValueError("BMKG response has no Infogempa.gempa") from exc
     items = gempa if isinstance(gempa, list) else [gempa]  # autogempa returns one object, not a list
     return [(BmkgEvent.model_validate(item), item) for item in items]
 

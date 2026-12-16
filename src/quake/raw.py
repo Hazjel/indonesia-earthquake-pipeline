@@ -8,6 +8,7 @@ Loading always reads from a landed file, so the database can be rebuilt by repla
 
 import hashlib
 import json
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -50,7 +51,7 @@ create table if not exists raw.bmkg_events (
     first_loaded_at timestamptz not null default now(),
     last_loaded_at  timestamptz not null default now(),
     -- BMKG has no event id; within one feed, the origin time (to the second) identifies a quake.
-    -- Two different quakes in the same second would collide; accepted, as it is not seen in practice.
+    -- Two different quakes in the same second would collide; load_file() rejects such a snapshot (not seen in practice).
     primary key (feed, event_time_utc)
 );
 
@@ -106,9 +107,10 @@ def get_state(conn: psycopg.Connection, name: str) -> datetime | None:
 
 
 def set_state(conn: psycopg.Connection, name: str, value: datetime) -> None:
+    """Store a checkpoint. It never moves backwards, even if an older run finishes last."""
     conn.execute(
         "insert into raw.ingest_state (name, value) values (%s, %s) "
-        "on conflict (name) do update set value = excluded.value, set_at = now()",
+        "on conflict (name) do update set value = greatest(raw.ingest_state.value, excluded.value), set_at = now()",
         [name, value],
     )
 
@@ -117,18 +119,21 @@ def land(data_dir: Path, source: str, name: str, body: bytes, now: datetime | No
     """Save a response as data/raw/<source>/<UTC date>/<HHMMSS>_<name>_<hash>.json.
 
     - The time prefix keeps files in fetch order, so `reload` replays snapshots in the order they were taken.
-    - Identical content for the same source, name and UTC day is written once (the first file is reused).
-    - Written to a temp file first, then renamed: a crash never leaves a half-written .json behind.
+    - If the content equals the latest file for this source, name and UTC day, that file is reused
+      (an unchanged BMKG feed is not stored again). A feed that goes A -> B -> A gets a new A file,
+      so replay ends on A, like the live run did.
+    - Written to a uniquely named temp file first, then renamed: no half-written .json, even with two writers.
+    Limitation: two different responses for the same name within one second sort by hash, not by time.
     """
     now = now or datetime.now(UTC)
     digest = hashlib.sha256(body).hexdigest()[:12]
     day_dir = data_dir / source / now.date().isoformat()
-    existing = sorted(day_dir.glob(f"*_{name}_{digest}.json"))
-    if existing:
-        return existing[0]
+    latest = max(day_dir.glob(f"*_{name}_*.json"), default=None)
+    if latest is not None and latest.stem.endswith(digest):
+        return latest
     day_dir.mkdir(parents=True, exist_ok=True)
     path = day_dir / f"{now:%H%M%S}_{name}_{digest}.json"
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = day_dir / f".{path.name}.{uuid.uuid4().hex}.tmp"
     tmp.write_bytes(body)
     tmp.replace(path)
     return path
@@ -143,8 +148,17 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
         rows = [{**e.model_dump(), "payload": Jsonb(item)} for e, item in usgs.parse(doc)]
     elif source == "bmkg":
         sql = UPSERT_BMKG
-        feed = path.stem.split("_")[1]  # <HHMMSS>_<feed>_<hash>
-        rows = [{**e.model_dump(), "feed": feed, "payload": Jsonb(item)} for e, item in bmkg.parse_feed(doc)]
+        parts = path.stem.split("_")  # <HHMMSS>_<feed>_<hash>
+        if len(parts) != 3 or parts[1] not in bmkg.FEEDS:
+            raise ValueError(f"not a <HHMMSS>_<feed>_<hash>.json file name: {path.name}")
+        feed = parts[1]
+        events = bmkg.parse_feed(doc)
+        times = [e.time_utc for e, _ in events]
+        if len(times) != len(set(times)):
+            # Two quakes with the same origin second would share one key and overwrite each other.
+            # Not seen in practice; if it ever happens, fail loudly instead of losing one silently.
+            raise ValueError(f"two events with the same origin time in {path.name}")
+        rows = [{**e.model_dump(), "feed": feed, "payload": Jsonb(item)} for e, item in events]
     else:
         raise ValueError(f"unknown source directory: {path}")
     for row in rows:
