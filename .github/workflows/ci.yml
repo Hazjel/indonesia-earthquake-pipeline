@@ -24,6 +24,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
+      DATABASE_URL: postgresql://quake:quake@localhost:5433/quake
       QUAKE_DATA_DIR: ci-data
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,7 +51,7 @@ jobs:
 
       - name: Loading again adds no duplicate rows
         run: |
-          count() { uv run python -c "import psycopg; c = psycopg.connect('postgresql://quake:quake@localhost:5433/quake'); print(c.execute('select (select count(*) from raw.usgs_events) + (select count(*) from raw.bmkg_events)').fetchone()[0])"; }
+          count() { uv run python -c "import os, psycopg; c = psycopg.connect(os.environ['DATABASE_URL']); print(c.execute('select (select count(*) from raw.usgs_events) + (select count(*) from raw.bmkg_events)').fetchone()[0])"; }
           before=$(count)
           uv run quake reload
           after=$(count)
