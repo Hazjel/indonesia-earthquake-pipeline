@@ -4,7 +4,7 @@
 
 An end-to-end ELT pipeline that collects earthquake data around Indonesia from two public sources, **USGS** and **BMKG** (Indonesia's meteorology and geophysics agency), merges them into one tested star schema and serves it on a dashboard. It runs with one command: `docker compose up`.
 
-**Live dashboard:** https://leave-infants-tablets-finances.trycloudflare.com (the full stack runs on an always-on server and the dashboard is published through a Cloudflare Quick Tunnel, so the address changes when the tunnel restarts; the screenshots below show what it looks like).
+**Live dashboard:** https://fatih-labs.tail03faae.ts.net (the full stack runs on an always-on server; the dashboard is published through Tailscale Funnel; the screenshots below show what it looks like).
 
 **Stack:** Python (httpx, pydantic) · PostgreSQL 17 + PostGIS · dbt · Apache Airflow 3 · Streamlit + Plotly · Docker Compose · GitHub Actions
 
@@ -97,11 +97,9 @@ docker compose logs tunnel | grep trycloudflare.com   # the link
 docker compose stop tunnel                            # close it
 ```
 
-The live demo above runs this way on a server.
-
 The link changes every time the tunnel starts and only works while your machine runs the stack. Quick Tunnels have no uptime guarantee and allow 200 concurrent requests; a permanent address needs a named Cloudflare Tunnel with your own domain.
 
-If the machine is in a [Tailscale](https://tailscale.com/) network with Funnel allowed, a fixed address works without Docker changes: `tailscale funnel --bg 8501` publishes the dashboard at `https://<machine>.<tailnet>.ts.net` (only port 8501; Airflow and the database stay private), and `tailscale funnel --https=443 off` closes it.
+If the machine is in a [Tailscale](https://tailscale.com/) network with Funnel allowed, a fixed address works without Docker changes: `tailscale funnel --bg 8501` publishes the dashboard at `https://<machine>.<tailnet>.ts.net` (only port 8501; Airflow and the database stay private), and `tailscale funnel --https=443 off` closes it. The live demo above runs this way on a server.
 
 ### Without Airflow (development)
 
