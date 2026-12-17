@@ -246,7 +246,7 @@ One row in `fct_earthquakes` is one earthquake after matching: a USGS event, a B
 | **Write-audit-publish** (`published` schema) | A failed test never reaches the dashboard; readers see the old set or the new set, never a mix. The dashboard reads facts, maps and build info in one transaction, in the publisher's lock order. | One copy of the marts (small here). |
 | **Streamlit** instead of Metabase or Power BI | Everything is code: reviewed, tested (the numbers and wording are pure functions covered by pytest) and started by `docker compose up`. | Business users cannot build their own charts; `published` can be connected to a BI tool later. |
 
-A full walkthrough of these concepts, with file and line references, exercises and interview questions, is in [docs/PANDUAN-BELAJAR.md](docs/PANDUAN-BELAJAR.md) (in Indonesian). The dashboard design process (personas, problem statement, ideas, prototype tests) is in [docs/design-thinking-dashboard.md](docs/design-thinking-dashboard.md).
+The dashboard design process (personas, problem statement, ideas, prototype tests) is in [docs/design-thinking-dashboard.md](docs/design-thinking-dashboard.md).
 
 ## Data quality and observability
 

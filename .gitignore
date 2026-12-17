@@ -10,3 +10,6 @@ dbt_packages/
 .pytest_cache/
 .user.yml
 debug.log
+
+# Personal study notes, kept locally
+docs/PANDUAN-BELAJAR.md

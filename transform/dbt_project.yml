@@ -9,7 +9,7 @@ analysis-paths: ["analyses"]
 macro-paths: ["macros"]
 clean-targets: ["target", "dbt_packages"]
 
-# Tunable rules, chosen from the data (see docs/PANDUAN-BELAJAR.md, M2).
+# Tunable rules, chosen from the data.
 vars:
   start_date: "2016-01-01"     # first day of the history (dim_date)
   match_max_seconds: 60        # USGS and BMKG record the same quake: origin times this close...
