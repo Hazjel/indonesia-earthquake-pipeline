@@ -85,6 +85,18 @@ docker compose up -d
 
 On the first start, the `quake_setup` DAG downloads the province and country maps, backfills USGS since 2016 (one request per calendar year, split automatically when a year exceeds 20,000 events) and runs the first `dbt build`. That takes roughly 10 to 20 minutes; until then the dashboard says that the first data is being prepared. After that the regular schedules take over. Every service binds to `127.0.0.1` only.
 
+### Optional: a public link to the dashboard
+
+The `tunnel` service opens a temporary public `https://….trycloudflare.com` link to the dashboard only, through a Cloudflare Quick Tunnel (no account, no open port on your machine). It does not start with `docker compose up`:
+
+```bash
+docker compose --profile public up -d tunnel
+docker compose logs tunnel | grep trycloudflare.com   # the link
+docker compose stop tunnel                            # close it
+```
+
+The link changes every time the tunnel starts and only works while your machine runs the stack. Quick Tunnels have no uptime guarantee and allow 200 concurrent requests; a permanent address needs a named Cloudflare Tunnel with your own domain.
+
 ### Without Airflow (development)
 
 ```bash
