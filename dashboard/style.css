@@ -1,0 +1,66 @@
+/* Dashboard styles on top of the theme in .streamlit/config.toml (colours: slate neutrals + chart blue). */
+
+:root {
+  --qk-ink: #16202e;
+  --qk-ink-2: #5b6676;
+  --qk-border: #dde3eb;
+  --qk-blue: #257de0;
+  --qk-blue-dark: #0e3d7e;
+  --qk-blue-soft: #e8f0fb;
+  --qk-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
+}
+
+/* Page: less empty space above the title, so the map fits on the first screen (design test: no scrolling). */
+[data-testid="stMainBlockContainer"] { padding-top: 1.25rem; padding-bottom: 1.5rem; max-width: 1440px; }
+[data-testid="stHeader"] { background: transparent; }
+[data-testid="stDecoration"] { display: none; }
+[data-testid="stSidebar"] { border-right: 1px solid var(--qk-border); }
+
+/* Header */
+.qk-overline { margin: 0 0 0.2rem; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em;
+               text-transform: uppercase; color: #1757ac; }
+.qk-title { margin: 0; font-size: 2rem; font-weight: 700; line-height: 1.15; color: var(--qk-ink); }
+.qk-sub { margin: 0.35rem 0 0.9rem; font-size: 0.95rem; color: var(--qk-ink-2); }
+
+/* Cards: the metric tiles, the status tiles and the keyed containers (st.container(key="card-...")) */
+[data-testid="stMetric"], .qk-card, [class*="st-key-card"] {
+  background: #fff; border: 1px solid var(--qk-border) !important; border-radius: 0.75rem; box-shadow: var(--qk-shadow);
+}
+[data-testid="stMetric"] { padding: 0.9rem 1rem 0.75rem; }
+[class*="st-key-card"] { padding: 1rem 1.1rem 0.6rem; }
+[data-testid="stMetricLabel"] p, .qk-label { font-size: 0.85rem; font-weight: 600; color: var(--qk-ink-2); }
+[data-testid="stMetricValue"] { font-size: 2rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--qk-ink); }
+
+/* Status tile: a coloured dot always next to the word, never colour alone */
+.qk-card { padding: 0.9rem 1rem 0.85rem; }
+.qk-status { display: flex; align-items: center; gap: 0.55rem; margin: 0.35rem 0 0.2rem;
+             font-size: 1.6rem; font-weight: 700; color: var(--qk-ink); }
+.qk-dot { width: 0.8rem; height: 0.8rem; border-radius: 50%; flex: none; box-shadow: 0 0 0 4px rgba(16, 24, 40, 0.06); }
+.qk-note { font-size: 0.82rem; color: var(--qk-ink-2); }
+
+/* Latest quakes */
+.qk-quake { display: flex; gap: 0.8rem; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid #eef1f5; }
+.qk-quake:last-child { border-bottom: 0; }
+.qk-mag { flex: none; width: 4.3rem; padding: 0.35rem 0; border-radius: 0.6rem; text-align: center;
+          background: var(--qk-blue-soft); color: var(--qk-blue-dark); }
+.qk-mag.strong { background: var(--qk-blue-dark); color: #fff; }
+.qk-mag-num { display: block; font-size: 1.15rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.qk-mag-cap { display: block; font-size: 0.65rem; font-weight: 600; opacity: 0.85; }
+.qk-place { font-weight: 600; color: var(--qk-ink); line-height: 1.3; }
+.qk-meta { font-size: 0.82rem; color: var(--qk-ink-2); }
+
+/* Tabs */
+[data-testid="stTabs"] button[role="tab"] p { font-weight: 600; }
+
+/* Map legend (HTML, so it wraps on narrow screens) */
+.qk-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 1rem; margin: -0.3rem 0 0.4rem;
+             font-size: 0.82rem; color: var(--qk-ink-2); }
+.qk-legend-title { font-weight: 600; color: var(--qk-ink); }
+.qk-legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.qk-legend i { width: 0.7rem; height: 0.7rem; border-radius: 50%; display: inline-block; }
+
+/* Phone: room for the sidebar button above the title */
+@media (max-width: 640px) {
+  [data-testid="stMainBlockContainer"] { padding-top: 3.2rem; }
+  .qk-title { font-size: 1.6rem; }
+}

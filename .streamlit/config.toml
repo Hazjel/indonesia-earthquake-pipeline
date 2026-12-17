@@ -1,7 +1,22 @@
-# The dashboard's colours were validated on a light surface, so the theme is fixed to light.
+# Light theme only: the chart colours were validated (colour-blind safe) on a light surface.
+# Palette: slate neutrals + the chart blue; font Plus Jakarta Sans (Tokotype, an Indonesian type foundry).
 [theme]
 base = "light"
-blueColor = "#257de0"   # same blue as the charts (validated palette); used by metric sparklines
+primaryColor = "#257de0"            # chart blue: sliders, radios, focus rings, active tab
+blueColor = "#257de0"               # metric sparklines
+linkColor = "#1757ac"               # darker step of the same ramp, readable as text
+backgroundColor = "#f5f7fa"         # page; cards and charts sit on white
+secondaryBackgroundColor = "#edf1f6"
+textColor = "#16202e"
+borderColor = "#dde3eb"
+baseRadius = "0.625rem"
+font = "'Plus Jakarta Sans':https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+headingFontWeights = [700, 700, 600, 600, 600, 600]
+headingFontSizes = ["2rem", "1.5rem", "1.15rem"]
+
+[theme.sidebar]
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#edf1f6"
 
 [client]
 toolbarMode = "minimal"   # no "Deploy" button

@@ -188,3 +188,19 @@ Setiap perbaikan diberi tes pytest (100 tes lolos), dan perilaku halaman dicek d
 Pemeriksaan ulang menemukan 2 MAJOR lagi, keduanya akibat perbaikan di atas:
 - **Deadlock.** Dashboard membaca `build_info` lebih dulu, sedangkan publisher menggantinya paling akhir. Dengan dua koneksi, PostgreSQL benar-benar melaporkan `DeadlockDetected`. Perbaikan: dashboard membaca dalam urutan yang sama dengan publisher, dan tes dua koneksi menjaga urutan itu.
 - **Status baru, data lama.** Pada halaman yang dibiarkan terbuka, status diperbarui setiap menit tapi datanya tidak. Perbaikan: paket data di-cache per waktu publikasi, dan halaman dijalankan ulang begitu ada publikasi baru.
+
+#### Penyempurnaan visual (17 Des 2026)
+
+Prototipe masih terlihat seperti tema bawaan Streamlit (font Source Sans, slider dan radio merah, kartu tanpa latar). Perubahannya, tanpa mengubah isi atau urutan:
+
+| Bagian | Sebelum | Sesudah |
+|---|---|---|
+| Tema (`.streamlit/config.toml`) | bawaan, aksen merah | aksen biru yang sama dengan grafik, teks slate, latar abu sangat muda, sudut membulat |
+| Font | Source Sans | Plus Jakarta Sans (Tokotype, foundry Indonesia) |
+| Kartu | garis tipis di latar putih | kartu putih dengan bayangan halus di atas latar abu muda (`dashboard/style.css`) |
+| Status kesegaran | emoji 🟢🟡🔴 | titik berwarna dari palet status yang divalidasi, selalu disertai kata |
+| Gempa terbaru | teks tebal biasa | daftar dengan badge magnitudo (gelap untuk M5+) |
+| Grafik Plotly | tema Streamlit | satu template: font halaman, sumbu redup, tooltip putih |
+| Legenda peta | di atas peta, menutupi peta di HP | HTML di atas peta, membungkus di layar sempit |
+
+Dicek ulang di 1440×900 (peta terlihat tanpa scroll) dan 390 px (daftar gempa terbaru tetap sebelum peta). Angka tetap sama dengan SQL (AppTest: 23.917 / 2.453 / 7,8), dan 100 tes pytest lolos.

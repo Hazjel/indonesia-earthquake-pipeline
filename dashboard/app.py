@@ -8,9 +8,12 @@ import html
 import os
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
+import plotly.io as pio
 import psycopg
 import streamlit as st
 
@@ -24,11 +27,20 @@ DEPTH_NAMES = {"dangkal": "dangkal (< 70 km)", "menengah": "menengah (70–300 k
 BAR_COLOUR = "#257de0"
 # Sequential blue (light = few, dark = many) for the province map, from the same validated ramp.
 SEQUENTIAL = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
-INK, INK_2, GRID = "#191919", "#666666", "#e7e7e7"
+INK, INK_2, GRID, BORDER = "#16202e", "#5b6676", "#e7ebf0", "#dde3eb"
+FONT = "'Plus Jakarta Sans', sans-serif"  # loaded by the theme (.streamlit/config.toml)
 
 st.set_page_config(page_title="Gempa Indonesia", page_icon="🌏", layout="wide")
-# Less empty space above the title, so the map fits on the first screen (design test: no scrolling).
-st.markdown("<style>.block-container {padding-top: 1.2rem; padding-bottom: 1rem;}</style>", unsafe_allow_html=True)
+st.html(f"<style>{(Path(__file__).parent / 'style.css').read_text(encoding='utf-8')}</style>")
+
+# One look for every chart: the page font, muted axes, white tooltips.
+pio.templates["quake"] = go.layout.Template(layout=dict(
+    font=dict(family=FONT, color=INK_2, size=12),
+    paper_bgcolor="white", plot_bgcolor="white", modebar=dict(bgcolor="rgba(0,0,0,0)"),
+    hoverlabel=dict(bgcolor="white", bordercolor=BORDER, font=dict(family=FONT, color=INK, size=13)),
+    legend=dict(font=dict(color=INK_2)),
+))
+pio.templates.default = "plotly_white+quake"
 
 
 @st.cache_data(max_entries=2, show_spinner="Memuat data gempa…")
@@ -48,13 +60,27 @@ def health():
 def show(fig):
     """Every chart: Indonesian number format (5,4 and 5.000) and no Plotly logo."""
     fig.update_layout(separators=",.")
-    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+    st.plotly_chart(fig, width="stretch", theme=None, config={"displaylogo": False})  # our template, not Streamlit's
+
+
+def page_header():
+    st.html("<p class='qk-overline'>Data gempa · USGS dan BMKG</p>"
+            "<h1 class='qk-title'>Gempa di sekitar Indonesia</h1>"
+            "<p class='qk-sub'>Sejak 2016 · diperbarui otomatis setiap jam · waktu dalam WIB</p>")
+
+
+def status_tile(title: str, state: str | None, note: str, hover: str = ""):
+    """A card like st.metric, with a coloured dot next to the status word (never colour alone)."""
+    colour, word = d.STATUS[state] if state else ("#a3a3a3", "Tidak diketahui")
+    st.html(f"<div class='qk-card' title='{html.escape(hover)}'><div class='qk-label'>{html.escape(title)}</div>"
+            f"<div class='qk-status'><span class='qk-dot' style='background:{colour}'></span>{word}</div>"
+            f"<div class='qk-note'>{html.escape(note)}</div></div>")
 
 
 def wait_and_retry(message: str):
     """Shown on a fresh install (nothing published yet) or when the database is unreachable; checks again."""
-    st.header("Gempa di sekitar Indonesia")
-    st.info(message, icon="⏳")
+    page_header()
+    st.info(message, icon=":material/hourglass_top:")
     time.sleep(30)
     st.rerun()
 
@@ -121,23 +147,20 @@ def freshness_card():
     """Re-checked every minute, so a page left open turns yellow/red when the pipeline stops."""
     status = checked_health()
     if status is None:
-        st.metric("Data terakhir masuk", "❔ Tidak diketahui", border=True)
-        st.caption("Database tidak bisa dihubungi; dicoba lagi setiap menit.")
+        status_tile("Data terakhir masuk", None, "Database tidak bisa dihubungi; dicoba lagi setiap menit.")
         return
-    icon, word = d.STATUS[d.overall_freshness(status)]
-    st.metric("Data terakhir masuk", f"{icon} {word}", border=True,
-              help="Hijau: data BMKG dan USGS masuk sesuai jadwal. Kuning: terlambat. Merah: berhenti.")
-    st.caption(f"BMKG {d.ago(status['bmkg'])} · USGS {d.ago(status['usgs'])}")
+    status_tile("Data terakhir masuk", d.overall_freshness(status),
+                f"BMKG {d.ago(status['bmkg'])} · USGS {d.ago(status['usgs'])}",
+                "Hijau: data BMKG dan USGS masuk sesuai jadwal. Kuning: terlambat. Merah: berhenti.")
 
 
 # ------------------------------------------------------------------ top layer
-st.header("Gempa di sekitar Indonesia")
-st.caption("Sejak 2016 · sumber USGS dan BMKG · diperbarui otomatis setiap jam · waktu dalam WIB")
+page_header()
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Jumlah gempa", d.fmt_int(k["total"]), border=True, chart_data=monthly["count"].tolist(),
           chart_type="bar", help="Grafik kecil: jumlah gempa per bulan. Grafik lengkapnya ada di bawah.")
-c2.metric("Gempa magnitudo 5 ke atas", d.fmt_int(k["m5_plus"]), border=True,
+c2.metric("Magnitudo 5 ke atas", d.fmt_int(k["m5_plus"]), border=True,
           help="Magnitudo 5 ke atas biasanya dirasakan luas dan bisa merusak bangunan di dekat pusat gempa.")
 if k["biggest"] is not None:
     b = k["biggest"]
@@ -151,8 +174,10 @@ with c4:
 # Latest quakes first: on a phone the columns stack, and someone who just felt a quake wants that list
 # before the map (persona Rina in docs/design-thinking-dashboard.md).
 recent_col, map_col = st.columns([1, 2])
+recent_card = recent_col.container(key="card-recent")
+map_card = map_col.container(key="card-map")
 
-with map_col:
+with map_card:
     st.subheader("Di mana gempa terjadi?")
     if df.empty:
         st.info("Tidak ada gempa yang cocok dengan filter.")
@@ -169,30 +194,38 @@ with map_col:
             points, lat="lat", lon="lon", color="depth_class", size="ukuran",
             category_orders={"depth_class": d.DEPTH_ORDER}, color_discrete_map=DEPTH_COLOURS,
             custom_data=["waktu", "magnitudo", "lokasi", "kedalaman"], size_max=11,
-            map_style="carto-positron", center={"lat": -2.5, "lon": 118}, zoom=3.0, opacity=0.6, height=430,
+            map_style="carto-positron", center={"lat": -2.5, "lon": 118}, zoom=3.0, opacity=0.6, height=395,
         )
         fig.update_traces(hovertemplate="<b>%{customdata[1]}</b><br>%{customdata[2]}<br>"
                                         "%{customdata[0]}<br>Kedalaman %{customdata[3]}<extra></extra>")
-        fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), legend=dict(
-            title_text="Kedalaman", orientation="h", y=1.0, x=0, yanchor="bottom",
-            bgcolor="rgba(255,255,255,0.85)", font=dict(color=INK_2)))
-        for trace in fig.data:  # 'dangkal (< 70 km)' etc. in the legend
-            trace.name = DEPTH_NAMES[trace.name]
+        # Legend as HTML above the map: it wraps on a phone instead of covering the map.
+        fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), showlegend=False)
+        present = [c for c in d.DEPTH_ORDER if c in set(points["depth_class"])]
+        st.html("<div class='qk-legend'><span class='qk-legend-title'>Kedalaman</span>" + "".join(
+            f"<span><i style='background:{DEPTH_COLOURS[c]}'></i>{html.escape(DEPTH_NAMES[c])}</span>"
+            for c in present) + "</div>")
         show(fig)
         st.caption("Titik besar = magnitudo besar. Gempa dangkal biasanya paling terasa di permukaan.")
 
-with recent_col:
+with recent_card:
     st.subheader("Gempa terbaru")
+    rows = []
     for _, q in d.latest(df).iterrows():
-        felt = " · dirasakan" if q["has_felt_report"] else ""
-        st.markdown(f"**{html.escape(d.magnitude_label(q))}**  \n{html.escape(d.location_label(q))}  \n"
-                    f"<span style='color:{INK_2}'>{d.wib_time(q['event_time_utc'])}{felt}</span>",
-                    unsafe_allow_html=True)
+        strong = " strong" if q["magnitude"] >= 5 else ""  # M5+ stands out; the number itself carries the meaning
+        meta = [d.wib_time(q["event_time_utc"]), d.magnitude_source(q)]
+        meta += ["dirasakan"] if q["has_felt_report"] else []
+        rows.append(
+            f"<div class='qk-quake'><div class='qk-mag{strong}'>"
+            f"<span class='qk-mag-num'>{d.fmt_mag(q['magnitude'])}</span>"
+            f"<span class='qk-mag-cap'>magnitudo</span></div>"
+            f"<div><div class='qk-place'>{html.escape(d.location_label(q))}</div>"
+            f"<div class='qk-meta'>{html.escape(' · '.join(meta))}</div></div></div>")
+    st.html("".join(rows) if rows else "<p class='qk-note'>Tidak ada gempa yang cocok dengan filter.</p>")
     st.caption("Di berita, angka magnitudo biasa disebut 'SR'.")
 
 # ------------------------------------------------------------------ detail tabs
 AXES = dict(plot_bgcolor="white", margin=dict(l=0, r=0, t=10, b=0))
-tab_trend, tab_prov, tab_src, tab_list, tab_health = st.tabs(
+tab_trend, tab_prov, tab_src, tab_list, tab_health = st.container(key="card-details").tabs(
     ["Tren", "Per provinsi", "BMKG vs USGS", "Daftar gempa", "Kesehatan data"])
 
 with tab_trend:
@@ -208,7 +241,7 @@ with tab_trend:
     # Optional animation (design doc idea 10): only built when asked for, never plays by itself.
     # Plotly only adds play controls with two or more frames, so one month (or none) gets no animation.
     enough = pd.to_datetime(df["event_date_wib"]).dt.to_period("M").nunique() >= 2
-    if st.toggle("▶ Tampilkan peta animasi per bulan", disabled=not enough,
+    if st.toggle(":material/play_circle: Tampilkan peta animasi per bulan", disabled=not enough,
                  help="Peta diputar bulan demi bulan. Tekan ▶ di bawah peta." if enough
                  else "Animasi butuh gempa di paling sedikit dua bulan; perlebar filter."):
         frames = df.assign(
@@ -296,21 +329,21 @@ def health_panel():
     """Re-checked every minute, like the card at the top."""
     status, info = checked_health(), snap["build"]
     if status is None:
-        st.warning("Database tidak bisa dihubungi; status dicoba lagi setiap menit.", icon="❔")
+        st.warning("Database tidak bisa dihubungi; status dicoba lagi setiap menit.", icon=":material/help:")
         return
     parts = {"bmkg": ("Snapshot BMKG", "setiap 10 menit"), "usgs": ("Pemeriksaan USGS", "setiap jam"),
              "published": ("Publikasi data teruji", "setiap jam, setelah semua tes penghalang lolos")}
     h1, h2, h3 = st.columns(3)
     for col, (part, (name, schedule)) in zip((h1, h2, h3), parts.items(), strict=True):
-        ic, label = d.STATUS[d.freshness(part, status[part])]
-        col.metric(name, f"{ic} {label}", border=True)
         when = d.wib_time(status[part]) if status[part] else "belum pernah"
-        col.caption(f"Terakhir: {when} ({d.ago(status[part])}). Jadwal: {schedule}.")
+        with col:
+            status_tile(name, d.freshness(part, status[part]),
+                        f"Terakhir: {when} ({d.ago(status[part])}). Jadwal: {schedule}.")
     if info:
         st.success(f"Data yang tampil berasal dari build dbt ini: {info['models']} model dibangun, "
                    f"{info['tests_passed']} tes kualitas lolos"
                    + (f", {info['tests_warned']} tes peringatan perlu dilihat" if info["tests_warned"] else "")
-                   + f" (dbt {info['dbt_version']}, {d.wib_time(info['published_at'])}).", icon="✅")
+                   + f" (dbt {info['dbt_version']}, {d.wib_time(info['published_at'])}).", icon=":material/verified:")
 
 
 with tab_health:

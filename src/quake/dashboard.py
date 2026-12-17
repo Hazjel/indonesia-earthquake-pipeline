@@ -208,12 +208,16 @@ def fmt_depth(km: float | None) -> str:
     return "tidak diketahui" if pd.isna(km) else f"{round(km)} km"
 
 
+def magnitude_source(row) -> str:
+    """Whose magnitude is shown: 'BMKG' or 'USGS, mb' (USGS with its magnitude type)."""
+    return "BMKG" if row["primary_source"] == "BMKG" else f"USGS, {row['magnitude_type']}"
+
+
 def magnitude_label(row) -> str:
     """'Magnitudo 5,4 (BMKG)' or 'Magnitudo 4,6 (USGS, mb)'. Never converted to 'SR' (see the guide)."""
     if pd.isna(row["magnitude"]):
         return "Magnitudo tidak diketahui"
-    source = "BMKG" if row["primary_source"] == "BMKG" else f"USGS, {row['magnitude_type']}"
-    return f"Magnitudo {fmt_mag(row['magnitude'])} ({source})"
+    return f"Magnitudo {fmt_mag(row['magnitude'])} ({magnitude_source(row)})"
 
 
 def location_label(row) -> str:
@@ -251,7 +255,8 @@ FRESHNESS = {
     "usgs": (timedelta(hours=2), timedelta(hours=6)),
     "published": (timedelta(hours=2), timedelta(hours=6)),
 }
-STATUS = {"ok": ("🟢", "Segar"), "late": ("🟡", "Terlambat"), "stopped": ("🔴", "Berhenti")}
+# Colour + word, never colour alone (validated status palette: good / warning / critical).
+STATUS = {"ok": ("#0aac23", "Segar"), "late": ("#fbb315", "Terlambat"), "stopped": ("#dc3c3d", "Berhenti")}
 
 
 def freshness(part: str, ts: datetime | None, now: datetime | None = None) -> str:
