@@ -1,5 +1,7 @@
 # Indonesian Earthquake Data Pipeline
 
+[![CI](https://github.com/Hazjel/indonesia-earthquake-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/Hazjel/indonesia-earthquake-pipeline/actions/workflows/ci.yml)
+
 An end-to-end ELT pipeline that collects earthquake data around Indonesia from two public sources, **USGS** and **BMKG** (Indonesia's meteorology and geophysics agency), merges them into one tested star schema and serves it on a dashboard. It runs with one command: `docker compose up`.
 
 **Stack:** Python (httpx, pydantic) · PostgreSQL 17 + PostGIS · dbt · Apache Airflow 3 · Streamlit + Plotly · Docker Compose · GitHub Actions
@@ -69,8 +71,8 @@ flowchart LR
 Requirements: Docker with Compose; nothing else is needed on the host. The `postgis/postgis` image is published for x86-64 (amd64) only, so ARM machines need amd64 emulation: Docker Desktop (e.g. on Apple Silicon) provides it, slower but working; plain Docker Engine on ARM Linux needs QEMU binfmt handlers installed first.
 
 ```bash
-git clone https://github.com/OWNER/REPO.git   # this repository's URL
-cd REPO
+git clone https://github.com/Hazjel/indonesia-earthquake-pipeline.git
+cd indonesia-earthquake-pipeline
 echo "AIRFLOW_UID=$(id -u)" >> .env            # Linux only: lets Airflow write to the checkout
 docker compose up -d
 ```
