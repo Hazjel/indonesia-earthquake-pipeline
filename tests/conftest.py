@@ -46,7 +46,8 @@ def empty_tables(conn):
     connected_to = conn.execute("select current_database()").fetchone()[0]
     if connected_to != TEST_DB_NAME:
         raise RuntimeError(f"refusing to wipe tables in {connected_to!r}: not the test database")
-    conn.execute("truncate raw.usgs_events, raw.bmkg_events, raw.ingest_state, raw.provinces, raw.countries")
+    conn.execute("truncate raw.usgs_events, raw.bmkg_events, raw.inatews_events, raw.ingest_state, "
+                 "raw.provinces, raw.countries")
     conn.commit()
 
 

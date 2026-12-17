@@ -237,7 +237,9 @@ with tab_trend:
                            yaxis=dict(title="Gempa per bulan", gridcolor=GRID, color=INK_2, rangemode="tozero"))
         show(bars)
     st.caption("Lonjakan biasanya berasal dari rentetan gempa susulan setelah satu gempa besar, "
-               "misalnya Lombok (Agustus 2018) dan Palu (September 2018).")
+               "misalnya Lombok (Agustus 2018) dan Palu (September 2018). Sejak Desember 2026 batangnya lebih "
+               "tinggi karena katalog InaTEWS BMKG ikut mencatat gempa kecil; untuk membandingkan dengan "
+               "tahun-tahun sebelumnya, pilih magnitudo minimum 4,0.")
     # Optional animation (design doc idea 10): only built when asked for, never plays by itself.
     # Plotly only adds play controls with two or more frames, so one month (or none) gets no animation.
     enough = pd.to_datetime(df["event_date_wib"]).dt.to_period("M").nunique() >= 2
@@ -297,7 +299,7 @@ with tab_src:
     s1.metric("Tercatat di keduanya", d.fmt_int(cmp["both"]), border=True)
     s2.metric("Hanya USGS", d.fmt_int(cmp["usgs_only"]), border=True)
     s3.metric("Hanya BMKG", d.fmt_int(cmp["bmkg_only"]), border=True,
-              help="Kebanyakan gempa kecil yang dirasakan warga: BMKG mencatatnya, USGS tidak.")
+              help="Kebanyakan gempa kecil (di bawah sekitar magnitudo 4): BMKG mencatatnya, USGS tidak.")
     if cmp["both"]:
         pairs = cmp["pairs"].assign(lokasi=cmp["pairs"].apply(d.location_label, axis=1),
                                     waktu=cmp["pairs"]["event_time_utc"].map(d.wib_time))
@@ -351,7 +353,8 @@ with tab_health:
     health_panel()
     st.markdown(
         "**Batasan data yang perlu diketahui**\n"
-        "- Riwayat BMKG baru dikumpulkan sejak Desember 2026; sebelum itu hanya data USGS.\n"
+        "- Riwayat BMKG baru dikumpulkan sejak Desember 2026; sebelum itu hanya data USGS. Karena katalog "
+        "InaTEWS BMKG juga mencatat gempa kecil, jumlah gempa per bulan naik sejak saat itu.\n"
         "- USGS jarang mencatat gempa kecil (di bawah sekitar magnitudo 4) di Indonesia.\n"
         "- Peta provinsi memakai 34 provinsi (batas 2017).\n"
         "- \"Dirasakan\" berarti ada laporan dari warga; tidak ada laporan bukan berarti tidak terasa.\n"
@@ -360,7 +363,7 @@ with tab_health:
 
 st.divider()
 st.caption(
-    "Data: USGS Earthquake Hazards Program (FDSN) dan BMKG (Data Terbuka BMKG). "
+    "Data: USGS Earthquake Hazards Program (FDSN) dan BMKG (Data Terbuka BMKG dan katalog InaTEWS). "
     "Peta: geoBoundaries (© kontributor OpenStreetMap, ODbL), Natural Earth, latar peta © CARTO. "
     f"Data di dashboard ini lolos semua tes penghalang dbt (tes peringatan dilaporkan di tab Kesehatan data); "
     f"versi yang tampil dipublikasikan "

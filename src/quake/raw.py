@@ -1,6 +1,7 @@
 """Raw layer, in two steps:
 
 1. land():      write the API response byte-for-byte to data/raw/<source>/<date>/<HHMMSS>_<name>_<hash>.json
+                (.xml for the InaTEWS catalogue)
 2. load_file(): validate that file and upsert it into the `raw` schema in Postgres
 
 Loading always reads from a landed file, so the database can be rebuilt by replaying data/raw.
@@ -16,7 +17,7 @@ from pathlib import Path
 import psycopg
 from psycopg.types.json import Jsonb
 
-from quake import bmkg, boundaries, usgs
+from quake import bmkg, boundaries, inatews, usgs
 
 DDL = """
 create extension if not exists postgis;
@@ -56,6 +57,25 @@ create table if not exists raw.bmkg_events (
     -- Two different quakes in the same second would collide; load_file() rejects such a snapshot
     -- (not seen in practice).
     primary key (feed, event_time_utc)
+);
+
+-- BMKG's InaTEWS catalogue (quakes confirmed in the last ~7 days, small ones included). It has its own ids.
+-- A row is replaced only by a snapshot taken at the same time or later (captured_at_utc, from the file name),
+-- so replaying an old file never undoes a newer revision.
+create table if not exists raw.inatews_events (
+    event_id        text primary key,
+    captured_at_utc timestamptz not null,
+    status          text not null,
+    event_time_utc  timestamptz not null,
+    lat             double precision not null,
+    lon             double precision not null,
+    depth_km        double precision not null,
+    magnitude       double precision not null,
+    region          text not null,
+    payload         jsonb not null,
+    source_file     text not null,
+    first_loaded_at timestamptz not null default now(),
+    last_loaded_at  timestamptz not null default now()
 );
 
 -- Incremental checkpoints. Advanced only after a run finished completely.
@@ -150,6 +170,22 @@ returning (xmax = 0) as inserted
 """
 
 
+UPSERT_INATEWS = """
+insert into raw.inatews_events as t
+    (event_id, captured_at_utc, status, event_time_utc, lat, lon, depth_km, magnitude, region, payload, source_file)
+values
+    (%(event_id)s, %(captured_at_utc)s, %(status)s, %(time_utc)s, %(lat)s, %(lon)s, %(depth_km)s, %(magnitude)s,
+     %(region)s, %(payload)s, %(source_file)s)
+on conflict (event_id) do update set
+    captured_at_utc = excluded.captured_at_utc, status = excluded.status, event_time_utc = excluded.event_time_utc,
+    lat = excluded.lat, lon = excluded.lon,
+    depth_km = excluded.depth_km, magnitude = excluded.magnitude, region = excluded.region,
+    payload = excluded.payload, source_file = excluded.source_file, last_loaded_at = now()
+where t.captured_at_utc <= excluded.captured_at_utc
+returning (xmax = 0) as inserted
+"""
+
+
 def ensure_schema(conn: psycopg.Connection) -> None:
     conn.execute(DDL)
 
@@ -168,8 +204,9 @@ def set_state(conn: psycopg.Connection, name: str, value: datetime) -> None:
     )
 
 
-def land(data_dir: Path, source: str, name: str, body: bytes, now: datetime | None = None) -> Path:
-    """Save a response as data/raw/<source>/<UTC date>/<HHMMSS>_<name>_<hash>.json.
+def land(data_dir: Path, source: str, name: str, body: bytes, now: datetime | None = None,
+         suffix: str = ".json") -> Path:
+    """Save a response as data/raw/<source>/<UTC date>/<HHMMSS>_<name>_<hash><suffix> (.json, or .xml).
 
     - The time prefix keeps files in fetch order, so `reload` replays snapshots in the order they were taken.
     - If the content equals the latest file for this source, name and UTC day, that file is reused
@@ -181,35 +218,48 @@ def land(data_dir: Path, source: str, name: str, body: bytes, now: datetime | No
     now = now or datetime.now(UTC)
     digest = hashlib.sha256(body).hexdigest()[:12]
     day_dir = data_dir / source / now.date().isoformat()
-    latest = max(day_dir.glob(f"*_{name}_*.json"), default=None)
+    latest = max(day_dir.glob(f"*_{name}_*{suffix}"), default=None)
     if latest is not None and latest.stem.endswith(digest):
         return latest
     day_dir.mkdir(parents=True, exist_ok=True)
-    path = day_dir / f"{now:%H%M%S}_{name}_{digest}.json"
+    path = day_dir / f"{now:%H%M%S}_{name}_{digest}{suffix}"
     tmp = day_dir / f".{path.name}.{uuid.uuid4().hex}.tmp"
     tmp.write_bytes(body)
     tmp.replace(path)
     return path
 
 
+def snapshot_time(path: Path) -> datetime:
+    """UTC time of a snapshot, from .../<UTC date>/<HHMMSS>_... in its path.
+
+    It orders versions of the same quake, so it must be a real date and time, not just digits in the right
+    places (e.g. 2026-02-30 or 256199), written the way land() writes it (dbt parses the same layout).
+    Limitation (see land()): two different files from the same second cannot be ordered.
+    """
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", path.parent.name) or not re.match(r"[0-9]{6}_", path.name):
+        raise ValueError(f"not a real snapshot date/time: {path.parent.name}/{path.name}")
+    try:
+        return datetime.strptime(f"{path.parent.name} {path.name[:6]}", "%Y-%m-%d %H%M%S").replace(tzinfo=UTC)
+    except ValueError as exc:
+        raise ValueError(f"not a real snapshot date/time: {path.parent.name}/{path.name}") from exc
+
+
 def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
     """Upsert one landed file. Returns (rows in file, rows inserted as new). Does not commit."""
     source = path.parent.parent.name
-    doc = json.loads(path.read_bytes())
+    if source == "inatews" and path.stat().st_size > inatews.MAX_BYTES:  # checked before reading it into memory
+        raise ValueError(f"{path.name} is larger than {inatews.MAX_BYTES} bytes")
+    body = path.read_bytes()
+    doc = None if source == "inatews" else json.loads(body)
     if source == "usgs":
         sql = UPSERT_USGS
         rows = [{**e.model_dump(), "payload": Jsonb(item)} for e, item in usgs.parse(doc)]
     elif source == "bmkg":
         sql = UPSERT_BMKG
-        name = re.fullmatch(r"\d{6}_([a-z]+)_[0-9a-f]{12}", path.stem)  # <HHMMSS>_<feed>_<hash>
+        name = re.fullmatch(r"\d{6}_([a-z]+)_[0-9a-f]{12}\.json", path.name)  # <HHMMSS>_<feed>_<hash>.json
         if not name or name[1] not in bmkg.FEEDS:
             raise ValueError(f"not a <HHMMSS>_<known feed>_<12-hex hash>.json file name: {path.name}")
-        # The folder date and the HHMMSS prefix become the snapshot time in dbt (stg_bmkg__events), so they
-        # must be a real date and time, not just digits in the right places (e.g. 2026-02-30 or 256199).
-        try:
-            datetime.strptime(f"{path.parent.name} {path.stem[:6]}", "%Y-%m-%d %H%M%S")
-        except ValueError as exc:
-            raise ValueError(f"not a real snapshot date/time: {path.parent.name}/{path.name}") from exc
+        snapshot_time(path)  # the folder date and HHMMSS become the snapshot time in dbt (stg_bmkg__events)
         feed = name[1]
         events = bmkg.parse_feed(doc)
         times = [e.time_utc for e, _ in events]
@@ -218,6 +268,16 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
             # Not seen in practice; if it ever happens, fail loudly instead of losing one silently.
             raise ValueError(f"two events with the same origin time in {path.name}")
         rows = [{**e.model_dump(), "feed": feed, "payload": Jsonb(item)} for e, item in events]
+    elif source == "inatews":
+        sql = UPSERT_INATEWS
+        if not re.fullmatch(rf"\d{{6}}_{inatews.NAME}_[0-9a-f]{{12}}\.xml", path.name):
+            raise ValueError(f"not a <HHMMSS>_{inatews.NAME}_<12-hex hash>.xml file name: {path.name}")
+        captured = snapshot_time(path)
+        events = inatews.parse(body)
+        ids = [e.event_id for e, _ in events]
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"duplicate event id in {path.name}")
+        rows = [{**e.model_dump(), "captured_at_utc": captured, "payload": Jsonb(item)} for e, item in events]
     elif source in ("geoboundaries", "naturalearth"):
         sql, parse, table, key = (
             (UPSERT_PROVINCE, boundaries.parse_provinces, "raw.provinces", "iso_code") if source == "geoboundaries"

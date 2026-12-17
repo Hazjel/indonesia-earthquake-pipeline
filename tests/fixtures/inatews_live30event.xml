@@ -1,0 +1,69 @@
+<?xml version="1.0"?>
+<Infogempa>
+ <gempa>
+  <eventid>bmg2026yqfb</eventid>
+  <status>confirmed</status>
+  <waktu>2026/12/17  09:34:59.345</waktu>
+  <lintang>-8.57</lintang>
+  <bujur>118.38</bujur>
+  <dalam>118</dalam>
+  <mag>4.4</mag>
+  <fokal>undetermined</fokal>
+  <area>Sumbawa Region, Indonesia</area>
+ </gempa>
+ <gempa>
+  <eventid>bmg2026ypry</eventid>
+  <status>confirmed</status>
+  <waktu>2026/12/17  02:57:59.697</waktu>
+  <lintang>-10.30</lintang>
+  <bujur>123.68</bujur>
+  <dalam>10</dalam>
+  <mag>2.7</mag>
+  <fokal>undetermined</fokal>
+  <area>Timor Region</area>
+ </gempa>
+ <gempa>
+  <eventid>bmg2026ypgo</eventid>
+  <status>confirmed</status>
+  <waktu>2026/12/16  21:13:01.912</waktu>
+  <lintang>52.36</lintang>
+  <bujur>178.02</bujur>
+  <dalam>146</dalam>
+  <mag>5.7</mag>
+  <fokal>mt_yes</fokal>
+  <area>Rat Islands, Aleutian Islands</area>
+ </gempa>
+ <gempa>
+  <eventid>bmg2026yoob</eventid>
+  <status>confirmed</status>
+  <waktu>2026/12/16  11:51:44.715</waktu>
+  <lintang>8.84</lintang>
+  <bujur>126.70</bujur>
+  <dalam>56</dalam>
+  <mag>4.9</mag>
+  <fokal>undetermined</fokal>
+  <area>Mindanao, Philippines</area>
+ </gempa>
+ <gempa>
+  <eventid>bmg2026ynsd</eventid>
+  <status>confirmed</status>
+  <waktu>2026/12/16  00:47:27.636</waktu>
+  <lintang>-8.34</lintang>
+  <bujur>120.40</bujur>
+  <dalam>10</dalam>
+  <mag>3.7</mag>
+  <fokal>undetermined</fokal>
+  <area>Flores Region, Indonesia</area>
+ </gempa>
+ <gempa>
+  <eventid>bmg2026yhfa</eventid>
+  <status>confirmed</status>
+  <waktu>2026/12/12  11:20:40.464</waktu>
+  <lintang>2.98</lintang>
+  <bujur>126.84</bujur>
+  <dalam>65</dalam>
+  <mag>5.6</mag>
+  <fokal>mt_yes</fokal>
+  <area>Northern Molucca Sea</area>
+ </gempa>
+</Infogempa>

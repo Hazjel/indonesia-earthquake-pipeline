@@ -480,7 +480,7 @@ Setelah perbaikan "terdekat dalam km" (Konsep 6), waktunya naik lagi ke sekitar 
 "Saya memakai skema bintang. Tabel fakta `fct_earthquakes` punya grain satu gempa: catatan USGS dan BMKG untuk gempa yang sama digabung. Dimensinya provinsi, tanggal (dalam WIB), dan sumber data. Transformasinya bertingkat di dbt: staging untuk merapikan, intermediate untuk menggabung dan mencocokkan, marts untuk tabel akhir."
 
 **11. "Bagaimana kamu menjamin mutu data?"**
-"Ada 68 tes data di setiap `dbt build`. Tes bawaan memeriksa keunikan, nilai kosong, relasi antar-tabel, dan nilai yang diizinkan. Tes khusus memeriksa aturan bisnis, misalnya setiap gempa BMKG muncul tepat sekali setelah digabung, setiap baris fakta berasal dari satu sumber, dan jumlah provinsi tepat 34 supaya `JOIN` tidak diam-diam membuang data. Tiga tes berstatus peringatan, untuk kasus yang butuh penilaian manusia. Kalau satu tes penghalang gagal, model sesudahnya tidak dibangun."
+"Ada 74 tes data di setiap `dbt build`. Tes bawaan memeriksa keunikan, nilai kosong, relasi antar-tabel, dan nilai yang diizinkan. Tes khusus memeriksa aturan bisnis, misalnya setiap gempa BMKG muncul tepat sekali setelah digabung, setiap baris fakta berasal dari satu sumber, dan jumlah provinsi tepat 34 supaya `JOIN` tidak diam-diam membuang data. Tiga tes berstatus peringatan, untuk kasus yang butuh penilaian manusia. Kalau satu tes penghalang gagal, model sesudahnya tidak dibangun."
 
 **12. "Bagaimana mencocokkan data dari dua sumber tanpa ID bersama?"**
 "Dengan aturan jendela waktu dan jarak. Saya tentukan batasnya dari data: pasangan yang benar berselisih paling jauh 6 detik dan 39 km, sedangkan yang tidak punya pasangan tidak punya kandidat dalam 10 menit. Jadi batas 60 detik dan 100 km aman. Pencocokannya satu-lawan-satu, dan ada tes yang memastikan tidak ada pasangan ganda."
@@ -808,9 +808,9 @@ CI adalah **pemeriksaan otomatis setiap kali kode dikirim** ke GitHub. Di proyek
 1. menyalakan PostgreSQL + PostGIS sebagai *service* (image yang sama dengan `docker-compose.yml`);
 2. memasang dependency persis dari `uv.lock`;
 3. **lint** dengan `ruff`;
-4. **pytest** (100 tes);
-5. memuat **data sampel**, lalu memuatnya **sekali lagi**. Setiap kali, jumlah baris per sumber harus **persis** 5 USGS dan 15/15/1 per feed BMKG (`tests/fixtures/ci/check_counts.py`). Angka persis, bukan sekadar "sama dengan sebelumnya": review menunjukkan bahwa muatan yang gagal total juga "sama" (0 = 0);
-6. **`dbt build`** lengkap dengan 68 tes data, lalu publikasi, dan pemeriksaan bahwa `published` berisi persis 32 gempa sampel.
+4. **pytest** (123 tes);
+5. memuat **data sampel**, lalu memuatnya **sekali lagi**. Setiap kali, jumlah baris per sumber harus **persis** 5 USGS, 15/15/1 per feed BMKG, dan 6 InaTEWS (`tests/fixtures/ci/check_counts.py`). Angka persis, bukan sekadar "sama dengan sebelumnya": review menunjukkan bahwa muatan yang gagal total juga "sama" (0 = 0);
+6. **`dbt build`** lengkap dengan 74 tes data, lalu publikasi, dan pemeriksaan bahwa `published` berisi persis 34 gempa sampel.
 
 Kalau satu langkah gagal, commit itu ditandai ❌ merah di GitHub. Gunanya: kesalahan ketahuan **sebelum** sampai ke pipeline yang berjalan, dan orang lain (termasuk perekrut) bisa melihat bahwa proyek ini benar-benar teruji, bukan hanya "jalan di laptop saya".
 
@@ -851,7 +851,7 @@ Pemindaiannya memakai `git grep` di semua file, dan `git log -S` untuk mencari d
 ### Pertanyaan wawancara (M5)
 
 **24. "Apa yang dicek CI di proyekmu?"**
-"Setiap push menjalankan lint dengan ruff, 100 tes pytest terhadap PostGIS sungguhan, memuat data sampel dua kali untuk membuktikan tidak ada baris ganda, lalu `dbt build` lengkap dengan 68 tes data. CI tidak memanggil API; datanya file sampel, termasuk peta asli yang disederhanakan supaya tes 34 provinsi tetap berjalan."
+"Setiap push menjalankan lint dengan ruff, 123 tes pytest terhadap PostGIS sungguhan, memuat data sampel dua kali untuk membuktikan tidak ada baris ganda, lalu `dbt build` lengkap dengan 74 tes data. CI tidak memanggil API; datanya file sampel, termasuk peta asli yang disederhanakan supaya tes 34 provinsi tetap berjalan."
 
 **25. "Bagaimana orang lain menjalankan proyekmu?"**
 "Satu perintah: `docker compose up`. Itu menyalakan warehouse, Airflow, dan dashboard. DAG setup otomatis mengunduh peta, backfill USGS sejak 2016, dan menjalankan dbt. Saya mengujinya dari clone bersih, karena laptop pengembang sering punya file yang tidak ter-commit."
@@ -892,3 +892,49 @@ Data engineer harus paham **arti** datanya, bukan hanya memindahkannya. Angka pe
 - **Status** `reviewed`/`automatic` dan **`updated`** (kapan direvisi), serta ukuran mutu pengukuran seperti `nst` (jumlah stasiun) dan `gap`.
 
 **Keputusan tampilan magnitudo** (diputuskan bersama, dipakai di M4): angka **tidak dikonversi ke SR**. Yang disebut media sebagai "5,4 SR" adalah magnitudo BMKG itu sendiri. Dashboard menulis **"Magnitudo 5,4"** (koma desimal) dengan keterangan kecil "di berita biasa disebut SR". Angka utama memakai BMKG kalau gempanya tercatat di BMKG, dan USGS beserta jenisnya kalau tidak, misalnya "M 4,6 (USGS, mb)".
+
+---
+
+## Tambahan: katalog InaTEWS BMKG (17 Des 2026)
+
+### Apa yang dibangun
+
+Feed terbuka BMKG hanya berisi 15 gempa M5+ dan 15 gempa dirasakan. Peta di inatews.bmkg.go.id memakai file lain, `live30event.xml`, yang berisi semua gempa yang sudah **dikonfirmasi analis BMKG** selama sekitar 7 hari terakhir, mulai sekitar magnitudo 2. Saat dicek pada 17 Des 2026 ada 199 gempa, 170 di antaranya di sekitar Indonesia.
+
+- `src/quake/inatews.py`: mengambil dan memvalidasi XML (model pydantic `InatewsEvent`).
+- `quake bmkg` sekarang memotret empat sumber: tiga feed terbuka dan katalog InaTEWS. Kalau satu gagal, yang lain tetap jalan, dan masing-masing punya heartbeat sendiri.
+- Landing zone menyimpan file InaTEWS apa adanya sebagai `.xml` di `data/raw/inatews/`. Tabel raw-nya `raw.inatews_events`, dengan kunci ID dari BMKG sendiri (misalnya `bmg2026yqfb`).
+- dbt: `stg_inatews__events`, lalu `int_bmkg__events` menggabungkan katalog dengan feed terbuka.
+
+### Konsep 1: Buktikan dulu, jangan menebak
+
+Sebelum dipakai, ada dua hal yang dicek dengan data, bukan dengan asumsi:
+
+1. **Zona waktu.** File ini tidak menyebut zona waktunya. Waktunya dibandingkan dengan 13 gempa yang juga ada di feed terbuka (yang jelas UTC): selisihnya 0 sampai 3 detik. Jadi waktunya UTC.
+2. **Apakah angkanya sama dengan feed terbuka.** Ternyata tidak persis: magnitudo bisa beda sekitar 0,2 dan kedalaman bisa beda puluhan km, karena BMKG menghitungnya terpisah. Jadi gempa yang sama **tidak bisa** digabung hanya berdasarkan detik yang sama.
+
+### Konsep 2: Entity matching di dalam satu lembaga
+
+Karena angkanya berbeda, katalog InaTEWS dicocokkan dengan feed terbuka memakai aturan yang sama dengan USGS ↔ BMKG (M2, Konsep 5): saling paling dekat, selisih maksimal 60 detik dan 100 km. Kalau cocok, **angka feed terbuka yang dipakai**, karena itu yang dipublikasikan BMKG dan dikutip media. Katalog hanya menambahkan ID-nya. Gempa yang hanya ada di katalog menjadi baris BMKG sendiri, dengan ID berawalan `inatews-` supaya tidak mungkin sama dengan ID feed terbuka (`bmkg-...`), apa pun format ID dari BMKG, dan tidak sama dengan ID USGS (yang berbentuk seperti `us7000abcd`).
+
+Urutannya penting: kembaran dicocokkan dulu di seluruh katalog, baru sisanya disaring ke area proyek. Kalau disaring dulu, gempa feed terbuka tepat di tepi area bisa kehilangan kembarannya di katalog (ID InaTEWS-nya hilang), karena kembaran itu kebetulan tercatat sedikit di luar batas.
+
+Tes penghalang baru `assert_every_inatews_quake_appears_once` memastikan setiap gempa katalog muncul paling banyak sekali, dan di dalam area proyek tepat sekali, entah sebagai baris sendiri atau sebagai kembaran gempa feed terbuka.
+
+Satu lagi dari review Codex: snapshot lama tidak boleh menimpa yang baru. Setiap baris menyimpan waktu snapshot (dari nama file), dan upsert hanya mengganti baris kalau snapshot yang dimuat tidak lebih tua. Jadi memutar ulang arsip lama, atau `reload` yang terhenti di tengah, tidak membatalkan revisi BMKG yang lebih baru.
+
+### Konsep 3: Sumber yang tidak terdokumentasi
+
+File ini **tidak tercantum** di daftar data terbuka BMKG. Artinya BMKG bisa mengubah atau menghapusnya kapan saja. Risikonya dibatasi:
+- formatnya divalidasi ketat, jadi perubahan format menghasilkan file karantina (`.bad`), bukan data salah;
+- kegagalannya terlihat di status kesegaran dashboard, sementara sumber lain tetap jalan;
+- keterbatasannya ditulis di README.
+
+### Konsep 4: Data baru bisa mengubah arti grafik
+
+Sebelumnya, sekitar 180 gempa per bulan (hampir semuanya dari USGS, magnitudo sekitar 4 ke atas). Dengan katalog InaTEWS, mulai Desember 2026 ada ratusan gempa kecil tambahan per bulan. Grafik "jumlah gempa per bulan" akan melonjak, padahal **bumi tidak berubah; yang berubah adalah kemampuan kita mencatat**. Di seismologi ini disebut *magnitude of completeness*: katalog hanya lengkap di atas magnitudo tertentu. Dashboard menjelaskannya di keterangan grafik dan menyarankan filter magnitudo minimum 4,0 untuk membandingkan antartahun.
+
+### Pertanyaan wawancara (tambahan)
+
+**27. "Kenapa jumlah gempa di dashboard Anda melonjak sejak Desember 2026?"**
+"Karena sejak itu saya menambahkan katalog InaTEWS BMKG, yang mencatat gempa sampai sekitar magnitudo 2, sedangkan USGS untuk Indonesia umumnya baru lengkap sekitar magnitudo 4. Lonjakannya berasal dari sumber data, bukan dari aktivitas gempa. Untuk membandingkan antartahun, saya memfilter magnitudo 4 ke atas supaya kelengkapan datanya setara, dan ini ditulis di dashboard."

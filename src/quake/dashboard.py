@@ -13,7 +13,7 @@ import psycopg
 WIB = "Asia/Jakarta"
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
 DEPTH_ORDER = ["dangkal", "menengah", "dalam", "tidak diketahui"]  # USGS sometimes publishes no depth
-BMKG_FEEDS = ("gempaterkini", "gempadirasakan", "autogempa")
+BMKG_FEEDS = ("gempaterkini", "gempadirasakan", "autogempa", "inatews")  # inatews: the InaTEWS catalogue
 OUTSIDE_PROVINCES = "Di luar provinsi Indonesia"
 
 FACTS_SQL = """

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import psycopg
 import pytest
-from test_raw import T0, bmkg_doc, usgs_doc
+from test_raw import FIXTURES, T0, bmkg_doc, usgs_doc
 
 import quake.__main__ as cli
 from quake import raw, usgs
@@ -162,6 +162,7 @@ def test_transform_follows_the_lock_connection_even_when_the_url_names_no_port(d
 def test_bmkg_skips_when_the_warehouse_stays_busy(db, test_db_url, monkeypatch):
     monkeypatch.setattr(cli, "BMKG_LOCK_WAIT", timedelta(seconds=1))  # non-zero: the wait loop really runs
     monkeypatch.setattr(cli.bmkg, "fetch", lambda *a: pytest.fail("must not call BMKG while waiting for the lock"))
+    monkeypatch.setattr(cli.inatews, "fetch", lambda *a: pytest.fail("must not call BMKG while waiting for the lock"))
     with psycopg.connect(test_db_url) as busy:  # e.g. a long full rebuild holds the lock
         cli.lock_warehouse(busy)
         with pytest.raises(SystemExit) as stopped:
@@ -231,10 +232,13 @@ def test_bmkg_health_counts_only_feeds_fetched_live(db, monkeypatch):
         return json.dumps(bmkg_doc(feed)).encode()
 
     monkeypatch.setattr(cli.bmkg, "fetch", fetch)
+    monkeypatch.setattr(cli.inatews, "fetch", lambda client: (FIXTURES / "inatews_live30event.xml").read_bytes())
     with pytest.raises(SystemExit):  # one feed failed
         cli.main(["bmkg"])
     db.rollback()
     assert state(db, "bmkg_gempaterkini_snapshot") is not None and state(db, "bmkg_autogempa_snapshot") is None
+    assert state(db, "bmkg_inatews_snapshot") is not None  # the catalogue is fetched after the broken feed
+    assert db.execute("select count(*) from raw.inatews_events").fetchone()[0] == 6
     assert dashboard.load_health(db)["bmkg"] is None  # one feed never delivered: not green
     cli.main(["reload"])  # replaying files is not a live snapshot
     assert state(db, "bmkg_autogempa_snapshot") is None

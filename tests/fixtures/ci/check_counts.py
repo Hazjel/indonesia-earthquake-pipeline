@@ -12,15 +12,18 @@ import sys
 import psycopg
 
 EXPECTED = {
-    "raw": {"usgs": 5, "autogempa": 1, "gempadirasakan": 15, "gempaterkini": 15},
-    # 5 USGS quakes (one of them also in BMKG) + 27 quakes only BMKG has
-    "published": {"earthquakes": 32, "in_both_sources": 1, "bmkg_only": 27},
+    "raw": {"usgs": 5, "autogempa": 1, "gempadirasakan": 15, "gempaterkini": 15, "inatews": 6},
+    # 5 USGS quakes (one of them also in BMKG) + 27 quakes only the BMKG feeds have + 2 only InaTEWS has
+    # (2 more InaTEWS quakes are twins of feed quakes, 2 lie outside the area)
+    "published": {"earthquakes": 34, "in_both_sources": 1, "bmkg_only": 29, "inatews_twins": 2},
 }
 QUERIES = {
     "raw": """
         select 'usgs', count(*) from raw.usgs_events
         union all
         select feed, count(*) from raw.bmkg_events group by feed
+        union all
+        select 'inatews', count(*) from raw.inatews_events
     """,
     "published": """
         select 'earthquakes', count(*) from published.fct_earthquakes
@@ -28,6 +31,9 @@ QUERIES = {
         select 'in_both_sources', count(*) from published.fct_earthquakes where in_usgs and in_bmkg
         union all
         select 'bmkg_only', count(*) from published.fct_earthquakes where in_bmkg and not in_usgs
+        union all
+        select 'inatews_twins', count(*) from analytics_intermediate.int_bmkg__events
+        where feeds like '%,inatews'
     """,
 }
 

@@ -20,9 +20,11 @@ SAMPLES = [
     ("bmkg", "gempaterkini", FIXTURES / "bmkg_gempaterkini.json"),
     ("bmkg", "gempadirasakan", FIXTURES / "bmkg_gempadirasakan.json"),
     ("bmkg", "autogempa", FIXTURES / "bmkg_autogempa.json"),
+    # 6 real InaTEWS quakes: 2 also in the feed samples, 2 only in InaTEWS, 2 far outside Indonesia (dropped)
+    ("inatews", "live30event", FIXTURES / "inatews_live30event.xml"),
 ]
 
 if __name__ == "__main__":
     data_dir = Path(sys.argv[1])
     for source, name, path in SAMPLES:
-        print(raw.land(data_dir, source, name, path.read_bytes()))
+        print(raw.land(data_dir, source, name, path.read_bytes(), suffix=path.suffix))

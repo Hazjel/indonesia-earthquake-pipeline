@@ -13,8 +13,8 @@ An end-to-end ELT pipeline that collects earthquake data around Indonesia from t
 | | |
 |---|---|
 | Earthquakes in the warehouse | 23,916 (January 2016 to December 2026) |
-| dbt | 12 models, 2 seeds, 68 data tests (65 blocking, 3 warnings) |
-| pytest | 100 tests (parsers, idempotency, backfill limits, checkpoints, locking, dashboard logic) |
+| dbt | 13 models, 2 seeds, 74 data tests (71 blocking, 3 warnings) |
+| pytest | 123 tests (parsers, idempotency, backfill limits, checkpoints, locking, dashboard logic) |
 | Schedules | BMKG every 10 min, USGS hourly, full USGS revision check weekly |
 
 *Numbers from a build on 17 December 2026.*
@@ -24,7 +24,7 @@ An end-to-end ELT pipeline that collects earthquake data around Indonesia from t
 Indonesia has thousands of earthquakes a year, and the data about them is split across two catalogues that do not line up:
 
 - **USGS** has a full history with an API, but misses many small quakes and names places in English ("98 km SW of …").
-- **BMKG** is the official Indonesian source and records the quakes people felt, but its open data only shows the **latest ~15 quakes**. There is no history to download.
+- **BMKG** is the official Indonesian source and also records small quakes, but its open data only shows the **latest ~15 quakes** per feed (M5+ and felt quakes), and the catalogue behind its InaTEWS map only the last ~7 days. There is no history to download.
 
 Answering simple questions such as *"which provinces have the most damaging quakes?"* or *"do the two agencies agree on the magnitude?"* therefore needs a pipeline: keep BMKG's snapshots before they disappear, load USGS history beyond its 20,000-event query limit, match the same quake across both sources, place each quake in a province, and test all of it before anyone sees a number.
 
@@ -34,7 +34,7 @@ Answering simple questions such as *"which provinces have the most damaging quak
 flowchart LR
     subgraph Sources
         USGS[USGS FDSN API<br/>history since 2016]
-        BMKG[BMKG open data<br/>latest ~15 quakes]
+        BMKG[BMKG open data + InaTEWS<br/>latest quakes only]
         MAPS[geoBoundaries + Natural Earth<br/>province and country polygons]
     end
 
@@ -44,7 +44,7 @@ flowchart LR
         DBT["quake transform<br/>dbt build"]
     end
 
-    LZ[("Landing zone<br/>raw JSON files")]
+    LZ[("Landing zone<br/>raw JSON and XML files")]
 
     subgraph PG["PostgreSQL + PostGIS"]
         RAW[("raw<br/>upserts")]
@@ -62,9 +62,9 @@ flowchart LR
     RAW --> DBT --> STG --> MART --> PUB --> DASH
 ```
 
-1. **Extract.** `quake bmkg|usgs|backfill|boundaries` fetches the sources sparingly (USGS requests 1 s apart, BMKG once per 10-minute snapshot, the maps once) and validates every record with pydantic: coordinates like `8.89 LS`, UTC timestamps, no NaN. The raw response is saved unchanged to a landing zone first (`data/raw/<source>/<date>/<time>_<name>_<hash>.json`), so any load can be replayed with `quake reload`.
-2. **Load.** Records are upserted into the `raw` schema. Loading the same file again adds no rows (it only refreshes load timestamps); a revised USGS event replaces the old version only when it is newer. During a live fetch, a response that fails validation is quarantined as `*.json.bad` and the run is marked failed; `quake reload` reports bad files and fails without moving them.
-3. **Transform.** dbt builds `staging` → `intermediate` → `marts`. This is where BMKG snapshots are deduplicated, the same quake in both catalogues is matched, and every quake gets a location (province on land, nearest province at sea, a neighbouring country, or open ocean) with PostGIS.
+1. **Extract.** `quake bmkg|usgs|backfill|boundaries` fetches the sources sparingly (USGS requests 1 s apart, BMKG's three feeds and its InaTEWS catalogue once per 10-minute snapshot, the maps once) and validates every record with pydantic: coordinates like `8.89 LS`, UTC timestamps, no NaN. The raw response is saved unchanged to a landing zone first (`data/raw/<source>/<date>/<time>_<name>_<hash>.json`, `.xml` for InaTEWS), so any load can be replayed with `quake reload`.
+2. **Load.** Records are upserted into the `raw` schema. Loading the same file again adds no rows (it only refreshes load timestamps); a revised USGS event replaces the old version only when it is newer, and an InaTEWS quake only when its snapshot is not older. During a live fetch, a response that fails validation is quarantined as `*.json.bad` (or `*.xml.bad`) and the run is marked failed; `quake reload` reports bad files and fails without moving them.
+3. **Transform.** dbt builds `staging` → `intermediate` → `marts`. This is where BMKG snapshots are deduplicated, InaTEWS quakes are merged with the BMKG feeds, the same quake in USGS and BMKG is matched, and every quake gets a location (province on land, nearest province at sea, a neighbouring country, or open ocean) with PostGIS.
 4. **Publish and serve.** Only when every model ran and every blocking test passed (warning tests are reported, not blocking), `quake transform` copies the marts into the `published` schema in one transaction. The dashboard's numbers, maps and charts come only from `published`; its freshness status also reads the pipeline's heartbeats in `raw.ingest_state`.
 5. **Orchestrate.** Four Airflow DAGs call the same CLI. Airflow holds no data logic, so every step also runs by hand and is tested without Airflow.
 
@@ -171,12 +171,14 @@ flowchart LR
     subgraph raw
         r_usgs[(raw.usgs_events)]
         r_bmkg[(raw.bmkg_events)]
+        r_ina[(raw.inatews_events)]
         r_prov[(raw.provinces)]
         r_ctry[(raw.countries)]
     end
     subgraph staging
         stg_usgs__events
         stg_bmkg__events
+        stg_inatews__events
         stg_geo__provinces
         stg_geo__countries
     end
@@ -197,9 +199,11 @@ flowchart LR
 
     r_usgs --> stg_usgs__events
     r_bmkg --> stg_bmkg__events
+    r_ina --> stg_inatews__events
     r_prov --> stg_geo__provinces
     r_ctry --> stg_geo__countries
     stg_bmkg__events --> int_bmkg__events
+    stg_inatews__events --> int_bmkg__events
     stg_usgs__events --> int_usgs_bmkg__matches
     int_bmkg__events --> int_usgs_bmkg__matches
     stg_usgs__events --> int_earthquakes__unified
@@ -234,6 +238,7 @@ One row in `fct_earthquakes` is one earthquake after matching: a USGS event, a B
 | **Incremental USGS with checkpoints** | Hourly: changes since the last successful run (1-hour overlap, last 30 days); weekly: the whole history, with its own checkpoint. A checkpoint only moves after a fully successful run. | Revisions older than 30 days wait for the weekly run. |
 | **Backfill in calendar-year windows, bisected above 20,000 events** | USGS refuses larger queries; a year with a big aftershock sequence is split automatically. | More requests in dense years (USGS requests are paused 1 s apart). |
 | **BMKG as 10-minute snapshots** | The only way to build a BMKG history from a feed that shows ~15 quakes. | BMKG history starts with what the feeds showed at the first snapshot (December 2026; the M5+ feed then still listed quakes back to late November); gaps while the pipeline is down. |
+| **BMKG's InaTEWS catalogue as a fourth BMKG feed** | The open feeds list only M5+ and felt quakes. The XML file behind the map on inatews.bmkg.go.id lists every quake BMKG's analysts confirmed in the last ~7 days, from about M2 (about 170 a week around Indonesia), each with an id. | Not on BMKG's open-data list: undocumented, so it can change or disappear without notice. BMKG computes its values separately, so a quake also in the feeds is matched to it (same rule as below) and the feed values win. Monthly counts jump from December 2026; compare years with magnitude ≥ 4. |
 | **Matching USGS ↔ BMKG** as mutual nearest within 60 s and 100 km | One quake should appear once, with both magnitudes. Mutual nearest avoids two BMKG quakes claiming one USGS quake. | Thresholds are judgement calls; warning tests flag doubtful cases. |
 | **Exact nearest province** (geography distance, KNN only as an upper bound) | On land, the province or country it is in. At sea: open ocean if all land is more than 370 km away (Indonesia's EEZ width), a neighbouring country if that country is closer than any Indonesian province, otherwise the nearest province. | The location model is the slowest step, so it is incremental, keyed on coordinates plus a fingerprint of the maps and rules. |
 | **Magnitudes are not converted to "SR" (Richter)** | Indonesian media say "SR", but modern catalogues use other scales (mb, Mw) and there is no honest conversion. The dashboard shows "Magnitudo 5,4 (BMKG)" or "(USGS, mb)". | Readers have to learn one sentence: "the news calls this SR". |
@@ -245,19 +250,20 @@ A full walkthrough of these concepts, with file and line references, exercises a
 
 ## Data quality and observability
 
-- **dbt tests on every build:** uniqueness, not-null, relationships, accepted values, plus project rules: every BMKG and USGS quake appears exactly once after merging, every fact row comes from a source, matches respect the time and distance limits, all 34 provinces exist, every quake has a location computed with the current maps and rules.
+- **dbt tests on every build:** uniqueness, not-null, relationships, accepted values, plus project rules: every BMKG, InaTEWS and USGS quake appears exactly once after merging, every fact row comes from a source, matches respect the time and distance limits, all 34 provinces exist, every quake has a location computed with the current maps and rules.
 - **Warning tests** flag cases that need a human (BMKG feeds that disagree, BMKG quakes close together, unmatched BMKG quakes with a USGS candidate). They are reported, not blocking.
 - **Failures are visible:** every command exits non-zero on failure and Airflow retries, times out and marks the run red. Exit code 99 means "not ready yet" and shows as skipped.
-- **Freshness on the dashboard:** BMKG (worst of the three feeds), USGS and the last publication each show green, yellow or red based on their schedules, re-checked every minute.
+- **Freshness on the dashboard:** BMKG (worst of its three feeds and the InaTEWS catalogue), USGS and the last publication each show green, yellow or red based on their schedules, re-checked every minute.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push: `ruff check`, `pytest` against a PostGIS service, loading the sample data twice and checking the exact row counts per source and BMKG feed both times (so a second load adds nothing and a load that loaded nothing fails), and a full `dbt build` on sample data followed by a check of the published earthquakes (`tests/fixtures/`, including simplified real maps). CI never calls USGS or BMKG.
+`.github/workflows/ci.yml` runs on every push: `ruff check`, `pytest` against a PostGIS service, loading the sample data twice and checking the exact row counts per source and BMKG feed (InaTEWS included) both times (so a second load adds nothing and a load that loaded nothing fails), and a full `dbt build` on sample data followed by a check of the published earthquakes (`tests/fixtures/`, including simplified real maps). CI never calls USGS or BMKG.
 
 ## Limitations
 
 - BMKG history only exists from the first snapshot (December 2026, plus the older quakes the feeds still listed then, back to late November); before that the data is USGS only.
-- USGS rarely records quakes below about magnitude 4 in Indonesia, so counts of small quakes are not comparable over sources.
+- USGS rarely records quakes below about magnitude 4 in Indonesia, so counts of small quakes are not comparable over sources. Small quakes from BMKG's InaTEWS catalogue exist only from December 2026, so monthly counts rise from then on.
+- The InaTEWS catalogue is undocumented: if BMKG changes or removes the file, that feed fails (the BMKG freshness status turns yellow, later red) while the other sources keep working.
 - Province borders are the 34 provinces of 2017. The four newer Papua provinces (2022) are counted under Papua or Papua Barat.
 - Quakes at sea are attributed to the nearest land (an Indonesian province or a neighbouring country) within 370 km; that is an attribution rule, not an administrative fact.
 - Airflow runs with LocalExecutor on one machine, and credentials in `docker-compose.yml` are local development defaults, not suitable for a shared server.
@@ -288,7 +294,7 @@ Airflow: the four DAGs.
 ## Data sources and attribution
 
 - **USGS Earthquake Hazards Program**, FDSN Event Web Service (public domain): https://earthquake.usgs.gov/fdsnws/event/1/
-- **BMKG** (Badan Meteorologi, Klimatologi, dan Geofisika), Data Terbuka BMKG: https://data.bmkg.go.id/. Source: BMKG.
+- **BMKG** (Badan Meteorologi, Klimatologi, dan Geofisika), Data Terbuka BMKG: https://data.bmkg.go.id/, and the InaTEWS catalogue behind https://inatews.bmkg.go.id/. Source: BMKG.
 - **geoBoundaries**, Indonesia ADM1 (© OpenStreetMap contributors, ODbL): https://www.geoboundaries.org/
 - **Natural Earth**, Admin 0 countries 1:50m (public domain): https://www.naturalearthdata.com/
 - Basemap © CARTO, © OpenStreetMap contributors.

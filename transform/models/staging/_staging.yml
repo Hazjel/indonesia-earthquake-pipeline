@@ -21,6 +21,14 @@ models:
               arguments:
                 values: [gempaterkini, gempadirasakan, autogempa]
 
+  - name: stg_inatews__events
+    description: One row per quake in BMKG's InaTEWS catalogue (confirmed quakes, small ones included).
+    columns:
+      - name: inatews_event_id
+        data_tests: [unique, not_null]
+      - name: event_time_utc
+        data_tests: [not_null]
+
   - name: stg_geo__provinces
     columns:
       - name: province_iso

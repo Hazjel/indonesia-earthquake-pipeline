@@ -1,11 +1,17 @@
 models:
   - name: int_bmkg__events
-    description: One row per BMKG quake, merged across the feeds that published it.
+    description: >
+      One row per BMKG quake: the open-data feeds merged per origin time, plus the InaTEWS catalogue
+      (a catalogue quake that is also in the feeds is matched to it and adds only its id).
     columns:
       - name: bmkg_event_id
         data_tests: [unique, not_null]
+      - name: inatews_event_id
+        description: BMKG's InaTEWS id; empty for a feed quake without an InaTEWS twin.
+        data_tests: [unique]
       - name: event_time_utc
-        data_tests: [unique, not_null]
+        description: Not unique, because two small InaTEWS quakes can start in the same second.
+        data_tests: [not_null]
 
   - name: int_usgs_bmkg__matches
     description: >

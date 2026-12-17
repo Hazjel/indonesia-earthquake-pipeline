@@ -1,6 +1,6 @@
 """Command line entry point: `uv run quake <command>`.
 
-    bmkg      snapshot the three BMKG feeds
+    bmkg      snapshot the three BMKG open-data feeds and BMKG's InaTEWS catalogue
     usgs      incremental: USGS events added or revised since the last successful run (last 30 days)
     usgs --full   same, over the whole history since 2016 (weekly), with its own checkpoint
     backfill  USGS history in yearly windows (default 2016-01-01 .. now)
@@ -28,7 +28,7 @@ from pathlib import Path
 import httpx
 import psycopg
 
-from quake import bmkg, boundaries, raw, usgs
+from quake import bmkg, boundaries, inatews, raw, usgs
 
 DATA_DIR = Path(os.environ.get("QUAKE_DATA_DIR", "data/raw"))
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://quake:quake@localhost:5433/quake")
@@ -84,8 +84,8 @@ def load(conn, path: Path, quarantine: bool) -> bool:
     return True
 
 
-def store(conn, source: str, name: str, body: bytes) -> bool:
-    return load(conn, raw.land(DATA_DIR, source, name, body), quarantine=True)
+def store(conn, source: str, name: str, body: bytes, suffix: str = ".json") -> bool:
+    return load(conn, raw.land(DATA_DIR, source, name, body, suffix=suffix), quarantine=True)
 
 
 def lock_warehouse(conn, max_wait: timedelta | None = None) -> bool:
@@ -240,10 +240,12 @@ def main(argv: list[str] | None = None) -> None:
                                      "the dashboard keeps showing the last data that passed every test")
                 publish_marts(conn, Path(target))
         elif args.command == "bmkg":
-            for feed in bmkg.FEEDS:  # one broken feed must not stop the other two
+            snapshots = [(feed, "bmkg", feed, ".json", lambda f=feed: bmkg.fetch(client, f)) for feed in bmkg.FEEDS]
+            snapshots.append(("inatews", "inatews", inatews.NAME, ".xml", lambda: inatews.fetch(client)))
+            for feed, source, name, suffix, fetch in snapshots:  # one broken feed must not stop the others
                 try:
-                    ok = store(conn, "bmkg", feed, bmkg.fetch(client, feed))
-                except httpx.HTTPError as exc:
+                    ok = store(conn, source, name, fetch(), suffix)
+                except (httpx.HTTPError, ValueError) as exc:  # ValueError: an oversized InaTEWS response
                     log.error("bmkg %s: request failed: %s", feed, exc)
                     ok = False
                 if ok:  # data-health heartbeat per feed: live fetch + load only, never `reload`
@@ -277,7 +279,8 @@ def main(argv: list[str] | None = None) -> None:
             ):
                 failed += not store(conn, source, name, boundaries.fetch(client, url))
         elif args.command == "reload":
-            for path in sorted(DATA_DIR.glob("*/*/*.json")):  # <HHMMSS>_ prefix -> chronological within a day
+            files = [*DATA_DIR.glob("*/*/*.json"), *DATA_DIR.glob("*/*/*.xml")]
+            for path in sorted(files):  # <date>/<HHMMSS>_ -> chronological within each source
                 failed += not load(conn, path, quarantine=False)
     if failed:
         raise SystemExit(f"{failed} file(s) or feed(s) failed, see the log above")

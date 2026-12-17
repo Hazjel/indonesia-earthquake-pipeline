@@ -156,11 +156,92 @@ def test_payload_the_database_rejects_is_quarantined_and_the_session_recovers(co
     assert load(conn, good, quarantine=True) is True  # the failed transaction was rolled back
 
 
-@pytest.mark.parametrize("folder, stem", [("2026-02-30", "100000"), ("2026-12-16", "256199")])
+@pytest.mark.parametrize("folder, stem", [
+    ("2026-02-30", "100000"), ("2026-12-16", "256199"),
+    ("2026-2-9", "100000"), ("２０２６-12-16", "100000"),  # not as land() writes it; fullwidth digits
+])
 def test_bmkg_snapshot_time_must_be_a_real_date_and_time(conn, tmp_path, folder, stem):
     day = tmp_path / "bmkg" / folder
     day.mkdir(parents=True)
     path = day / f"{stem}_autogempa_b851d0559c23.json"
     path.write_text(json.dumps(bmkg_doc("autogempa")))
     with pytest.raises(ValueError, match="real snapshot"):
+        raw.load_file(conn, path)
+
+
+def test_inatews_snapshot_lands_as_xml_and_loads_once(conn, tmp_path):
+    body = (FIXTURES / "inatews_live30event.xml").read_bytes()
+    path = raw.land(tmp_path, "inatews", "live30event", body, now=T0, suffix=".xml")
+    assert path.name.startswith("100000_live30event_") and path.suffix == ".xml" and path.read_bytes() == body
+    assert raw.load_file(conn, path) == (6, 6)
+    assert raw.load_file(conn, path) == (6, 0)
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_inatews_replay_keeps_the_latest_snapshot(conn, tmp_path, newest_first):
+    # BMKG revises a magnitude between two snapshots. Whatever order the files are loaded in (a replay of an old
+    # archive after newer data, or a reload stopped half-way), the later snapshot's value must stay.
+    body = (FIXTURES / "inatews_live30event.xml").read_bytes()
+    revised = body.replace(b"<mag>4.4</mag>", b"<mag>4.5</mag>")
+    old = raw.land(tmp_path, "inatews", "live30event", body, now=T0, suffix=".xml")
+    new = raw.land(tmp_path, "inatews", "live30event", revised, now=T0.replace(minute=10), suffix=".xml")
+    for path in [new, old] if newest_first else [old, new]:
+        raw.load_file(conn, path)
+    assert value(conn, "select magnitude from raw.inatews_events where event_id = %s", "bmg2026yqfb") == 4.5
+
+
+def test_inatews_snapshot_with_a_duplicate_id_is_rejected(conn, tmp_path):
+    body = (FIXTURES / "inatews_live30event.xml").read_bytes().replace(b"bmg2026ypry", b"bmg2026yqfb")
+    path = raw.land(tmp_path, "inatews", "live30event", body, suffix=".xml")
+    with pytest.raises(ValueError, match="duplicate event id"):
+        raw.load_file(conn, path)
+
+
+def test_inatews_file_name_must_follow_the_landing_layout(conn, tmp_path):
+    day = tmp_path / "inatews" / "2026-12-17"
+    day.mkdir(parents=True)
+    odd = day / "live30event.xml"
+    odd.write_bytes((FIXTURES / "inatews_live30event.xml").read_bytes())
+    with pytest.raises(ValueError, match="file name"):
+        raw.load_file(conn, odd)
+
+
+@pytest.mark.parametrize(("folder", "name"), [
+    ("2026-02-30", "100000_live30event_0123456789ab.xml"),
+    ("2026-12-17", "256199_live30event_0123456789ab.xml"),
+])
+def test_inatews_snapshot_time_must_be_a_real_date_and_time(conn, tmp_path, folder, name):
+    day = tmp_path / "inatews" / folder
+    day.mkdir(parents=True)
+    (day / name).write_bytes((FIXTURES / "inatews_live30event.xml").read_bytes())
+    with pytest.raises(ValueError, match="date/time"):
+        raw.load_file(conn, day / name)
+
+
+def test_inatews_file_above_the_size_limit_is_refused(conn, tmp_path, monkeypatch):
+    from quake import inatews
+
+    path = raw.land(tmp_path, "inatews", "live30event", (FIXTURES / "inatews_live30event.xml").read_bytes(),
+                    suffix=".xml")
+    monkeypatch.setattr(inatews, "MAX_BYTES", 100)
+    with pytest.raises(ValueError, match="larger than"):
+        raw.load_file(conn, path)
+
+
+def test_inatews_file_with_an_unknown_encoding_is_quarantined(conn, tmp_path):
+    from quake.__main__ import load
+
+    body = b'<?xml version="1.0" encoding="x-unknown"?><Infogempa></Infogempa>'
+    path = raw.land(tmp_path, "inatews", "live30event", body, suffix=".xml")
+    assert load(conn, path, quarantine=True) is False
+    assert path.with_name(path.name + ".bad").exists() and not path.exists()
+
+
+def test_bmkg_file_must_be_json(conn, tmp_path):
+    # `reload` also picks up *.xml; an .xml file in bmkg/ is not a BMKG snapshot, whatever it contains
+    day = tmp_path / "bmkg" / "2026-12-16"
+    day.mkdir(parents=True)
+    path = day / "100000_autogempa_b851d0559c23.xml"
+    path.write_text(json.dumps(bmkg_doc("autogempa")))
+    with pytest.raises(ValueError, match="file name"):
         raw.load_file(conn, path)

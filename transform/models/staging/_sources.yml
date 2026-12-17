@@ -10,6 +10,11 @@ sources:
             data_tests: [unique, not_null]
       - name: bmkg_events
         description: One row per (BMKG feed, origin time); built up from snapshots.
+      - name: inatews_events
+        description: One row per quake in BMKG's InaTEWS catalogue (BMKG's own id); built up from snapshots.
+        columns:
+          - name: event_id
+            data_tests: [unique, not_null]
       - name: provinces
         description: geoBoundaries IDN ADM1, 34 provinces (2017 boundaries, OpenStreetMap / ODbL).
         columns:

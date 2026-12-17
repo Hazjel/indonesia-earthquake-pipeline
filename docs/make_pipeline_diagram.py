@@ -114,8 +114,8 @@ server(12, Y_USGS, BLUE)
 text(12, Y_USGS - 9, "USGS API", size=12.5, weight="bold")
 text(12, Y_USGS - 12, "history since 2016", size=10, color="#555")
 server(12, Y_BMKG, ORANGE)
-text(12, Y_BMKG - 9, "BMKG API", size=12.5, weight="bold")
-text(12, Y_BMKG - 12, "latest ~15 quakes", size=10, color="#555")
+text(12, Y_BMKG - 9, "BMKG feeds + InaTEWS", size=12.5, weight="bold")
+text(12, Y_BMKG - 12, "latest quakes only (~15, ~7 days)", size=10, color="#555")
 
 # ------------------------------------------------------------ EXTRACT
 c = col(BLUE, BUILT["extract"])
@@ -128,7 +128,7 @@ text(32, 57.5, "Python", size=10.5, color="#555")
 # ------------------------------------------------------------ landing zone
 files(53, 40, BLUE)
 text(53, 28.5, "Landing zone", size=12.5, weight="bold")
-text(53, 25.5, "raw JSON files", size=10, color="#555")
+text(53, 25.5, "raw JSON + XML files", size=10, color="#555")
 
 # ------------------------------------------------------------ LOAD
 c = col(ORANGE, BUILT["load"])
