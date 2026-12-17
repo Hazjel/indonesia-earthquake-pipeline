@@ -94,7 +94,8 @@ services:
   tunnel:
     image: cloudflare/cloudflared:2026.12.1
     profiles: ["public"]
-    command: tunnel --no-autoupdate --url http://dashboard:8501
+    # http2 (TCP): QUIC needs outbound UDP 7844, which many servers and office networks block
+    command: tunnel --no-autoupdate --protocol http2 --url http://dashboard:8501
     restart: unless-stopped
     depends_on:
       dashboard:
