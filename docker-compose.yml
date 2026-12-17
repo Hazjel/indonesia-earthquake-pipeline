@@ -101,6 +101,32 @@ services:
       dashboard:
         condition: service_healthy
 
+  # Optional fixed public address https://gempa.<tailnet>.ts.net (Tailscale Funnel), dashboard only.
+  # Its own Tailscale node, so it does not depend on (or change) Tailscale on the host. Needs a one-time
+  # auth key from your tailnet's admin console in .env (TS_AUTHKEY=tskey-auth-...), with Funnel allowed:
+  #   docker compose --profile funnel up -d funnel
+  # The login is kept in the volume, so later restarts no longer need the key.
+  funnel:
+    image: tailscale/tailscale:v1.106.6
+    profiles: ["funnel"]
+    hostname: gempa
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"                  # no extra privileges; only serves, never routes traffic
+      TS_SERVE_CONFIG: /config/serve.json   # Funnel on 443 -> dashboard:8501
+      # Reach Funnel's relays only through Tailscale's DERP servers (TCP), never by direct UDP. On the demo
+      # server, direct UDP from the relays connected but large packets (the TLS certificate) never arrived,
+      # so the public page hung; over DERP it works. Costs a little latency, irrelevant for a dashboard.
+      TS_DEBUG_ALWAYS_USE_DERP: "true"
+    volumes:
+      - funnel-state:/var/lib/tailscale
+      - ./tailscale:/config:ro              # a directory, so config changes are picked up
+    restart: unless-stopped
+    depends_on:
+      dashboard:
+        condition: service_healthy
+
   # Airflow's own bookkeeping (DAG runs, task states, users). Kept apart from the warehouse on purpose.
   airflow-db:
     image: postgres:17
@@ -184,3 +210,4 @@ volumes:
   pgdata:
   airflow-db:
   airflow-logs:
+  funnel-state:
