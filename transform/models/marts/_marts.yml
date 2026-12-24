@@ -61,7 +61,7 @@ models:
         description: USGS 'tsunami' flag (large quake in an oceanic region), not a record of an actual tsunami.
 
   - name: dim_province
-    description: The 34 provinces of the 2017 boundaries (Indonesia has 38 since 2022; see the guide).
+    description: The 34 provinces of the 2017 boundaries (Indonesia has 38 since 2022).
     columns:
       - name: province_iso
         data_tests: [unique, not_null]

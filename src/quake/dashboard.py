@@ -214,7 +214,7 @@ def magnitude_source(row) -> str:
 
 
 def magnitude_label(row) -> str:
-    """'Magnitudo 5,4 (BMKG)' or 'Magnitudo 4,6 (USGS, mb)'. Never converted to 'SR' (see the guide)."""
+    """'Magnitudo 5,4 (BMKG)' or 'Magnitudo 4,6 (USGS, mb)'. Never converted to 'SR'."""
     if pd.isna(row["magnitude"]):
         return "Magnitudo tidak diketahui"
     return f"Magnitudo {fmt_mag(row['magnitude'])} ({magnitude_source(row)})"

@@ -20,7 +20,7 @@ import streamlit as st
 from quake import dashboard as d
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://quake:quake@localhost:5433/quake")
-# Colours from a validated palette (colour-blind safe, see the guide): one blue, light -> dark = shallow -> deep.
+# Colours from a validated palette (colour-blind safe): one blue, light -> dark = shallow -> deep.
 DEPTH_COLOURS = {"dangkal": "#84b9f3", "menengah": "#257de0", "dalam": "#0f4a96", "tidak diketahui": "#a3a3a3"}
 DEPTH_NAMES = {"dangkal": "dangkal (< 70 km)", "menengah": "menengah (70–300 km)", "dalam": "dalam (≥ 300 km)",
                "tidak diketahui": "tidak diketahui"}

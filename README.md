@@ -278,7 +278,7 @@ dags/               Airflow DAGs (call the CLI)
 dashboard/          Streamlit app and its Dockerfile
 airflow/            Airflow image (separate virtualenv for the pipeline and dbt)
 tests/              pytest, sample data and CI fixtures
-docs/               learning guide (Indonesian), dashboard design notes, diagrams
+docs/               dashboard design notes, diagrams
 ```
 
 ## Screenshots
