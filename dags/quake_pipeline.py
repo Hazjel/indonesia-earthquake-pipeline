@@ -4,7 +4,7 @@ Airflow does not move data itself. It runs the commands this project already has
 in the right order, retries them, and shows every run and its log in the web UI:
 
     quake_setup              once        maps -> USGS history -> dbt (full rebuild)
-    quake_bmkg_snapshot      every 10 min  snapshot the BMKG feeds
+    quake_bmkg_snapshot      every 10 min  snapshot the BMKG feeds -> dbt, if BMKG sent anything new
     quake_usgs_hourly        every hour  new/revised USGS quakes -> dbt
     quake_usgs_weekly_full   weekly      revisions over the whole history -> dbt (full rebuild)
 
@@ -67,7 +67,7 @@ with DAG(
 
 with DAG(
     "quake_bmkg_snapshot",
-    description="BMKG keeps only its ~15 latest quakes, so snapshot it often",
+    description="BMKG keeps only its latest quakes, so snapshot it often; publish as soon as there is something new",
     schedule="*/10 * * * *",
     start_date=START,
     catchup=False,
@@ -75,7 +75,8 @@ with DAG(
     default_args={"retries": 1, "retry_delay": timedelta(minutes=2)},  # the next run is only 10 min away
     tags=["quake", "ingest"],
 ):
-    ingest("snapshot_bmkg", "bmkg")
+    # One task, so a feed that fails turns the run red without holding back what the other feeds brought.
+    ingest("snapshot_bmkg", "bmkg --publish")
 
 with DAG(
     "quake_usgs_hourly",

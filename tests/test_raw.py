@@ -9,6 +9,7 @@ import pytest
 from quake import raw
 
 FIXTURES = Path(__file__).parent / "fixtures"
+INATEWS = FIXTURES / "inatews_live30event.xml"
 T0 = datetime(2026, 12, 16, 10, 0, 0, tzinfo=UTC)
 
 
@@ -91,6 +92,29 @@ def test_bmkg_replay_keeps_the_latest_snapshot(conn, tmp_path):
     key = old["Infogempa"]["gempa"]["DateTime"]
     sql = "select magnitude from raw.bmkg_events where feed = 'autogempa' and event_time_utc = %s"
     assert value(conn, sql, key) == 4.1
+
+
+def test_new_bmkg_content_waits_to_be_published_since_the_first_change(conn, tmp_path):
+    def waiting():
+        return raw.get_state(conn, raw.UNPUBLISHED)
+
+    raw.load_file(conn, raw.land(tmp_path, "usgs", "sample", json.dumps(usgs_doc()).encode()))
+    assert waiting() is None  # the hourly USGS run always publishes, so it needs no such row
+
+    doc = bmkg_doc("autogempa")
+    path = raw.land(tmp_path, "bmkg", "autogempa", json.dumps(doc).encode(), now=T0)
+    raw.load_file(conn, path)
+    assert waiting() is not None
+    conn.execute("delete from raw.ingest_state")  # what a publish does
+    raw.load_file(conn, path)  # the next snapshot: BMKG still says the same
+    assert waiting() is None
+
+    doc["Infogempa"]["gempa"]["Magnitude"] = "4.1"  # a revised number is new content too
+    raw.load_file(conn, raw.land(tmp_path, "bmkg", "autogempa", json.dumps(doc).encode(), now=T0.replace(minute=10)))
+    assert waiting() is not None
+    conn.execute("update raw.ingest_state set value = %s", [T0])
+    raw.load_file(conn, raw.land(tmp_path, "inatews", "live30event", INATEWS.read_bytes(), T0, ".xml"))
+    assert waiting() == T0  # still the first change: later ones do not make it look younger
 
 
 def test_checkpoint_roundtrip(conn):

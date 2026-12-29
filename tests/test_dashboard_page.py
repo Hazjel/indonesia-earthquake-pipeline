@@ -35,7 +35,8 @@ def page(monkeypatch):
     shapes = {"type": "FeatureCollection", "features": []}
     monkeypatch.setattr(psycopg, "connect", lambda *args, **kwargs: nullcontext())
     monkeypatch.setattr(d, "load_snapshot", lambda conn: {"facts": catalogue(), "provinces": shapes, "build": build})
-    monkeypatch.setattr(d, "load_health", lambda conn: {"bmkg": now, "usgs": now, "published": now})
+    monkeypatch.setattr(d, "load_health", lambda conn: {"bmkg": now, "usgs": now, "published": now,
+                                                        "unpublished": None})
     st.cache_data.clear()
     yield AppTest.from_file(str(APP), default_timeout=30).run()
     st.cache_data.clear()
@@ -49,6 +50,12 @@ def messages(page):
     return [info.value for info in page.info]
 
 
+def trend_chart(page):
+    """The bars per month: the only chart with the axis title 'Gempa per bulan'."""
+    charts = [json.loads(chart.proto.spec) for chart in page.get("plotly_chart")]
+    return next(c for c in charts if c["layout"].get("yaxis", {}).get("title", {}).get("text") == "Gempa per bulan")
+
+
 def test_page_shows_the_numbers_and_who_made_it(page):
     assert not page.exception
     assert messages(page) == ["Belum ada gempa yang tercatat di kedua sumber dalam filter ini."]
@@ -56,6 +63,32 @@ def test_page_shows_the_numbers_and_who_made_it(page):
     text = html_text(page)
     assert "2 gempa, terbaru: Sulawesi Tengah, 28 Sep 2018" in text
     assert "Jian Hazel Sitorus" in text and "https://github.com/Hazjel/indonesia-earthquake-pipeline" in text
+
+
+def test_page_says_so_when_new_data_is_not_on_it_yet(page, monkeypatch):
+    assert "Segar" in html_text(page) and "BMKG dicek 0 menit lalu" in html_text(page)
+    health = d.load_health(None)
+    monkeypatch.setattr(d, "load_health", lambda conn: {**health, "unpublished": health["bmkg"] - timedelta(hours=1)})
+    st.cache_data.clear()
+    text = html_text(page.run())
+    assert not page.exception
+    assert text.count("Terlambat") == 2  # the card at the top and the tile about publishing; both checks are on time
+    assert "Data terbaru belum tampil." in text and "BMKG dicek 0 menit lalu" not in text
+
+
+def test_quakes_only_bmkg_has_stand_apart_from_the_years_before(page):
+    chart = trend_chart(page)
+    assert [bars["name"] for bars in chart["data"]] == [
+        "Tercatat USGS, sejak 2016", "Hanya tercatat BMKG, sejak Desember 2026"]
+    assert "Des 2026" in chart["layout"]["annotations"][0]["text"]
+    assert "Hanya tercatat BMKG" in html_text(page)
+
+    for source in "USGS", "BMKG":  # nothing to set apart: no second colour, no mark, no legend
+        page.radio[0].set_value(source).run()
+        chart = trend_chart(page)
+        assert len(chart["data"]) == 1 and not chart["layout"].get("annotations")
+        assert "Hanya tercatat BMKG" not in html_text(page)
+        assert not any("oranye" in caption.value for caption in page.caption)
 
 
 def test_a_filter_without_results_says_so_in_every_tab(page):
@@ -89,7 +122,7 @@ def test_every_step_of_the_animation_replaces_every_depth_class(page):
 
 def test_status_address_answers_503_when_something_is_wrong(monkeypatch):
     now = datetime.now(UTC)
-    health = {"bmkg": now, "usgs": now, "published": now, "backup": now}
+    health = {"bmkg": now, "usgs": now, "published": now, "unpublished": None, "backup": now}
     status = runpy.run_path(str(APP.parent / "server.py"))["status"]  # a new one each time: it remembers a minute
     monkeypatch.setattr(psycopg, "connect", lambda *args, **kwargs: nullcontext())
     monkeypatch.setattr(d, "load_health", lambda conn: health)

@@ -25,6 +25,10 @@ DEPTH_COLOURS = {"dangkal": "#84b9f3", "menengah": "#257de0", "dalam": "#0f4a96"
 DEPTH_NAMES = {"dangkal": "dangkal (< 70 km)", "menengah": "menengah (70–300 km)", "dalam": "dalam (≥ 300 km)",
                "tidak diketahui": "tidak diketahui"}
 BAR_COLOUR = "#257de0"
+# The bars per month. The blue part compares over all years, the orange part was added in December 2026. Not two
+# blues: on a phone a bar is 2 px wide, and there a light blue is hard to see and a thin dark one looks light.
+TREND_PARTS = {"usgs": (BAR_COLOUR, "Tercatat USGS, sejak 2016"),
+               "only_bmkg": ("#cc7033", "Hanya tercatat BMKG, sejak Desember 2026")}
 # Sequential blue (light = few, dark = many) for the province map, from the same validated ramp.
 SEQUENTIAL = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
 INK, INK_2, GRID, BORDER = "#16202e", "#5b6676", "#e7ebf0", "#dde3eb"
@@ -75,6 +79,12 @@ def whole_steps(largest):
     return 1 if largest <= 5 else None
 
 
+def legend(title: str, items):
+    """Legend as HTML above a chart (items: colour and name): it wraps on a phone instead of covering the chart."""
+    st.html(f"<div class='qk-legend'><span class='qk-legend-title'>{title}</span>" + "".join(
+        f"<span><i style='background:{colour}'></i>{html.escape(name)}</span>" for colour, name in items) + "</div>")
+
+
 def fit_to(fig, points):
     """Without a centre and zoom, Plotly shows all points of a map at any screen width. Two invisible corners add
     a margin, so a single quake is not zoomed in to a blank patch of sea."""
@@ -86,7 +96,7 @@ def fit_to(fig, points):
 def page_header():
     st.html("<header class='qk-header'><div><p class='qk-overline'>Data gempa · USGS dan BMKG</p>"
             "<h1 class='qk-title'>Gempa di sekitar Indonesia</h1>"
-            "<p class='qk-sub'>Sejak 2016 · diperbarui otomatis setiap jam · waktu dalam WIB</p></div>"
+            "<p class='qk-sub'>Sejak 2016 · BMKG dicek setiap 10 menit, USGS setiap jam · waktu dalam WIB</p></div>"
             f"<p class='qk-by'>Dibuat oleh Jian Hazel Sitorus<br><a href='{REPO}' target='_blank' rel='noopener'>"
             "Kode dan cara kerjanya di GitHub</a></p></header>")
 
@@ -155,6 +165,8 @@ with st.sidebar:
 df = d.filter_quakes(df_all, start, end, min_mag, regions, source)
 k = d.kpis(df)
 monthly = d.monthly_counts(df, start, end)
+# Quakes only BMKG has count since December 2026: then the numbers before and after need an explanation.
+mixed = source != "BMKG" and bool(monthly["only_bmkg"].any())
 
 
 def checked_health():
@@ -174,11 +186,11 @@ def freshness_card():
     """Re-checked every minute, so a page left open turns yellow/red when the pipeline stops."""
     status = checked_health()
     if status is None:
-        status_tile("Data terakhir masuk", None, "Database tidak bisa dihubungi; dicoba lagi setiap menit.")
+        status_tile("Data di halaman ini", None, "Database tidak bisa dihubungi; dicoba lagi setiap menit.")
         return
-    status_tile("Data terakhir masuk", d.overall_freshness(status),
-                f"BMKG {d.ago(status['bmkg'])} · USGS {d.ago(status['usgs'])}",
-                "Hijau: data BMKG dan USGS masuk sesuai jadwal. Kuning: terlambat. Merah: berhenti.")
+    status_tile("Data di halaman ini", d.overall_freshness(status), d.freshness_note(status),
+                "Hijau: data BMKG dan USGS masuk sesuai jadwal dan sudah tampil di sini. Kuning: terlambat. "
+                "Merah: berhenti.")
 
 
 # ------------------------------------------------------------------ top layer
@@ -187,9 +199,12 @@ page_header()
 # Two pairs of cards: four in a row on a laptop, two rows of two on a tablet or phone (never three and one).
 pairs = st.grid(2, min_column_width=380, key="kpi")
 left, right = (pairs.grid(2, min_column_width=150, height="stretch") for _ in range(2))
+# The small bars have no room for an explanation, so they show the part that compares over the years.
+small, meaning = (("usgs", "gempa yang tercatat USGS per bulan, supaya bisa dibandingkan antar tahun") if mixed
+                  else ("count", "jumlah gempa per bulan"))
 left.metric("Jumlah gempa", d.fmt_int(k["total"]), border=True, height="stretch",
-            chart_data=monthly["count"].tolist() if k["total"] else None, chart_type="bar",
-            help="Grafik kecil: jumlah gempa per bulan. Grafik lengkapnya ada di bawah.")
+            chart_data=monthly[small].tolist() if k["total"] else None, chart_type="bar",
+            help=f"Grafik kecil: {meaning}. Grafik lengkapnya ada di bawah.")
 with left:
     card("Magnitudo 5 ke atas", d.fmt_int(k["m5_plus"]), "Biasanya dirasakan luas dan bisa merusak bangunan.")
 with right:
@@ -224,11 +239,8 @@ with map_card:
         fig.update_traces(hovertemplate="<b>%{customdata[1]}</b><br>%{customdata[2]}<br>"
                                         "%{customdata[0]}<br>Kedalaman %{customdata[3]}<extra></extra>")
         fit_to(fig, df)
-        # Legend as HTML above the map: it wraps on a phone instead of covering the map.
         present = [c for c in d.DEPTH_ORDER if c in set(points["depth_class"])]
-        st.html("<div class='qk-legend'><span class='qk-legend-title'>Kedalaman</span>" + "".join(
-            f"<span><i style='background:{DEPTH_COLOURS[c]}'></i>{html.escape(DEPTH_NAMES[c])}</span>"
-            for c in present) + "</div>")
+        legend("Kedalaman", [(DEPTH_COLOURS[c], DEPTH_NAMES[c]) for c in present])
         show(fig)
         st.caption("Titik besar = magnitudo besar. Gempa dangkal biasanya paling terasa di permukaan.")
 
@@ -246,8 +258,8 @@ with recent_card:
             f"<div><div class='qk-place'>{html.escape(d.location_label(q))}</div>"
             f"<div class='qk-meta'>{html.escape(' · '.join(meta))}</div></div></div>")
     st.html("".join(rows) if rows else f"<p class='qk-note'>{NO_MATCH}</p>")
-    st.caption("Di berita, angka magnitudo biasa disebut 'SR'. Angka BMKG di sini mengikuti perhitungan terbarunya, "
-               "jadi bisa berbeda dari berita pertama.")
+    st.caption("Gempa baru biasanya tampil dalam 20 menit setelah terjadi. Di berita, magnitudo biasa disebut 'SR'. "
+               "Angka BMKG di sini yang terbaru, jadi bisa berbeda dari berita pertama.")
 
 # ------------------------------------------------------------------ detail tabs
 AXES = dict(plot_bgcolor="white", margin=dict(l=0, r=0, t=10, b=0))
@@ -259,17 +271,31 @@ with tab_trend:
     if df.empty:
         st.info(NO_MATCH)
     else:
-        bars = px.bar(monthly, x="month", y="count", custom_data=["label"], height=300)
-        bars.update_traces(marker_color=BAR_COLOUR, hovertemplate="%{customdata[0]}: %{y} gempa<extra></extra>")
-        bars.update_layout(**AXES, bargap=0.15,
+        tips = [f"{m.label}: {d.fmt_int(m.count)} gempa"
+                + (f"<br>{d.fmt_int(m.only_bmkg)} di antaranya hanya tercatat BMKG" if m.only_bmkg else "")
+                for m in monthly.itertuples()]
+        bars = go.Figure()
+        for part, (colour, name) in (TREND_PARTS if mixed else {"count": (BAR_COLOUR, "Gempa")}).items():
+            bars.add_bar(x=monthly["month"], y=monthly[part], name=name, marker=dict(color=colour, line_width=0),
+                         customdata=tips, hovertemplate="%{customdata}<extra></extra>")
+        bars.update_layout(**AXES, height=300, barmode="stack", bargap=0.15, showlegend=False,
                            xaxis=dict(title=None, showgrid=False, color=INK_2, ticklabelstandoff=6),
                            yaxis=dict(title="Gempa per bulan", gridcolor=GRID, color=INK_2, rangemode="tozero",
                                       dtick=whole_steps(monthly["count"].max())))
+        if mixed:
+            legend("Sumber", TREND_PARTS.values())
+            if monthly["month"].iloc[0] < pd.Timestamp(d.BMKG_SINCE) <= monthly["month"].iloc[-1]:
+                edge = pd.Timestamp(d.BMKG_SINCE) - pd.Timedelta(days=15)  # a bar is centred on the 1st of its month
+                bars.add_vline(x=edge, line=dict(color=INK_2, width=1, dash="dot"), layer="below")
+                bars.add_annotation(x=edge, y=1, yref="paper", xanchor="right", yanchor="bottom", showarrow=False,
+                                    text="Des 2026: data BMKG mulai ikut dihitung", font_color=INK_2)
+                bars.update_layout(margin_t=26)
         show(bars)
         st.caption("Lonjakan biasanya berasal dari rentetan gempa susulan setelah satu gempa besar, "
-                   "misalnya Lombok (Agustus 2018) dan Palu (September 2018). Sejak Desember 2026 batangnya lebih "
-                   "tinggi karena katalog InaTEWS BMKG ikut mencatat gempa kecil; untuk membandingkan dengan "
-                   "tahun-tahun sebelumnya, pilih magnitudo minimum 4,0.")
+                   "misalnya Lombok (Agustus 2018) dan Palu (September 2018)."
+                   + (" Bagian oranye hanya tercatat BMKG, yang juga mencatat gempa kecil. Datanya baru dikumpulkan "
+                      "sejak Desember 2026, jadi untuk membandingkan antar tahun lihat bagian biru saja." if mixed
+                      else " Data BMKG baru dikumpulkan sejak Desember 2026." if source == "BMKG" else ""))
     # Optional animation (design doc idea 10): only built when asked for, never plays by itself.
     # Plotly only adds play controls with two or more frames, so one month (or none) gets no animation.
     enough = pd.to_datetime(df["event_date_wib"]).dt.to_period("M").nunique() >= 2
@@ -295,7 +321,8 @@ with tab_trend:
         anim.layout.updatemenus[0].buttons[0].args[1]["frame"]["duration"] = 300  # ms per month
         anim.layout.sliders[0].currentvalue.prefix = ""
         show(anim)
-        st.caption("Setiap langkah = satu bulan. Perhatikan Agustus 2018 (Lombok) dan September 2018 (Palu).")
+        st.caption("Setiap langkah = satu bulan. Perhatikan Agustus 2018 (Lombok) dan September 2018 (Palu)."
+                   + (" Sejak Desember 2026 titiknya lebih banyak karena data BMKG ikut masuk." if mixed else ""))
 
 with tab_prov:
     counts = d.province_counts(df)
@@ -330,7 +357,9 @@ with tab_prov:
         st.markdown("**Per provinsi per tahun**")
         st.dataframe(d.province_by_year(df).style.format(thousands="."), width="stretch")
         st.caption("Peta memakai 34 provinsi (batas 2017). Sejak 2022 Indonesia punya 38 provinsi; gempa di empat "
-                   "provinsi baru Papua masih tercatat sebagai Papua atau Papua Barat.")
+                   "provinsi baru Papua masih tercatat sebagai Papua atau Papua Barat."
+                   + (" Angka 2026 dan sesudahnya lebih tinggi karena sejak Desember 2026 gempa yang hanya tercatat "
+                      "BMKG ikut dihitung." if mixed else ""))
 
 with tab_src:
     cmp = d.source_comparison(df)
@@ -377,13 +406,16 @@ def health_panel():
         st.warning("Database tidak bisa dihubungi; status dicoba lagi setiap menit.", icon=":material/help:")
         return
     parts = {"bmkg": ("Snapshot BMKG", "setiap 10 menit"), "usgs": ("Pemeriksaan USGS", "setiap jam"),
-             "published": ("Publikasi data teruji", "setiap jam, setelah semua tes penghalang lolos")}
+             "published": ("Publikasi data teruji", "begitu ada data BMKG baru, dan setiap jam, setelah semua tes "
+                                                    "penghalang lolos")}
     h1, h2, h3 = st.columns(3)
     for col, (part, (name, schedule)) in zip((h1, h2, h3), parts.items(), strict=True):
         when = d.wib_time(status[part]) if status[part] else "belum pernah"
+        state = d.overall_freshness(status, parts=d.PUBLISHING if part == "published" else (part,))
+        waiting = (f"Data BMKG dari {d.wib_time(status['unpublished'])} belum terbit. "
+                   if part == "published" and state != "ok" and status["unpublished"] else "")
         with col:
-            status_tile(name, d.freshness(part, status[part]),
-                        f"Terakhir: {when} ({d.ago(status[part])}). Jadwal: {schedule}.")
+            status_tile(name, state, f"{waiting}Terakhir: {when} ({d.ago(status[part])}). Jadwal: {schedule}.")
     if info:
         st.success(f"Data yang tampil berasal dari build dbt ini: {info['models']} model dibangun, "
                    f"{info['tests_passed']} tes kualitas lolos"
@@ -396,8 +428,9 @@ with tab_health:
     health_panel()
     st.markdown(
         "**Batasan data yang perlu diketahui**\n"
-        "- Riwayat BMKG baru dikumpulkan sejak Desember 2026; sebelum itu hanya data USGS. Karena katalog "
-        "InaTEWS BMKG juga mencatat gempa kecil, jumlah gempa per bulan naik sejak saat itu.\n"
+        "- Riwayat BMKG baru dikumpulkan sejak Desember 2026; sebelum itu hampir semuanya data USGS. Karena katalog "
+        "InaTEWS BMKG juga mencatat gempa kecil, jumlah gempa per bulan naik sejak saat itu (bagian oranye di tab "
+        "Tren).\n"
         "- USGS jarang mencatat gempa kecil (di bawah sekitar magnitudo 4) di Indonesia.\n"
         "- Peta provinsi memakai 34 provinsi (batas 2017).\n"
         "- \"Dirasakan\" berarti ada laporan dari warga; tidak ada laporan bukan berarti tidak terasa.\n"

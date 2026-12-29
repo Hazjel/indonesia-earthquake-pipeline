@@ -9,11 +9,13 @@ import os
 import subprocess
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
+from psycopg.pq import TransactionStatus
 from test_raw import FIXTURES, T0, bmkg_doc, usgs_doc
 
 import quake.__main__ as cli
@@ -214,6 +216,86 @@ def test_publish_copies_the_marts_in_one_step(db, monkeypatch, tmp_path):
         db.commit()
 
 
+@pytest.fixture
+def live(db, monkeypatch):
+    """`quake bmkg --publish` with BMKG and dbt faked. answers: what BMKG says per feed (an exception = it is down);
+    builds: one entry per dbt build; exit_code: how the next build ends."""
+    answers = {feed: json.dumps(bmkg_doc(feed)).encode() for feed in cli.bmkg.FEEDS}
+    answers["inatews"] = (FIXTURES / "inatews_live30event.xml").read_bytes()
+    builds = []
+
+    def answer(name):
+        if isinstance(answers[name], Exception):
+            raise answers[name]
+        return answers[name]
+
+    def run_dbt(conn, full_refresh, target):
+        assert conn.info.transaction_status == TransactionStatus.IDLE  # else published_at is from before the build
+        builds.append(full_refresh)
+        write_build(target, {"model.quake.x": "success", "test.quake.a": "pass"})
+        return run_dbt.exit_code
+
+    run_dbt.exit_code = 0
+    monkeypatch.setattr(cli.bmkg, "fetch", lambda client, feed: answer(feed))
+    monkeypatch.setattr(cli.inatews, "fetch", lambda client: answer("inatews"))
+    monkeypatch.setattr(cli, "run_dbt", run_dbt)
+    monkeypatch.setattr(cli, "MARTS_SCHEMA", "test_marts")
+    monkeypatch.setattr(cli, "PUBLISHED_TABLES", ("dim_date",))
+    db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
+    db.execute("create schema test_marts; create table test_marts.dim_date as select 1 as d")
+    db.commit()
+    yield SimpleNamespace(answers=answers, builds=builds, run_dbt=run_dbt)
+    db.rollback()
+    db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
+    db.commit()
+
+
+def revised(magnitude):
+    doc = bmkg_doc("autogempa")
+    doc["Infogempa"]["gempa"]["Magnitude"] = magnitude
+    return json.dumps(doc).encode()
+
+
+def test_new_bmkg_data_is_published_right_away_and_once(db, live):
+    cli.main(["bmkg", "--publish"])
+    assert live.builds == []  # nothing was ever published: the first time is the setup's job (full history first)
+    cli.main(["transform"])
+    assert len(live.builds) == 1 and state(db, raw.UNPUBLISHED) is None
+
+    cli.main(["bmkg", "--publish"])
+    assert len(live.builds) == 1  # BMKG says the same as ten minutes ago
+
+    live.answers["autogempa"] = revised("4.1")
+    cli.main(["bmkg"])
+    assert len(live.builds) == 1 and state(db, raw.UNPUBLISHED) is not None  # without --publish: a snapshot only
+    cli.main(["bmkg", "--publish"])  # nothing new in this run, but the one before was never published
+    assert len(live.builds) == 2 and state(db, raw.UNPUBLISHED) is None
+
+
+def test_a_failed_publish_is_tried_again_by_the_next_snapshot(db, live):
+    cli.main(["transform"])
+    live.answers["autogempa"] = revised("4.1")
+    live.run_dbt.exit_code = 1
+    with pytest.raises(SystemExit, match="dbt build failed"):
+        cli.main(["bmkg", "--publish"])
+    since = state(db, raw.UNPUBLISHED)
+    with pytest.raises(SystemExit, match="dbt build failed"):
+        cli.main(["bmkg", "--publish"])
+    assert state(db, raw.UNPUBLISHED) == since is not None  # waiting since the first time
+
+    live.run_dbt.exit_code = 0
+    cli.main(["bmkg", "--publish"])
+    assert len(live.builds) == 4 and state(db, raw.UNPUBLISHED) is None
+
+
+def test_a_broken_feed_does_not_hold_back_the_others(db, live):
+    cli.main(["transform"])
+    live.answers["gempaterkini"] = httpx.ConnectError("network down")
+    with pytest.raises(SystemExit, match="1 file"):  # still a failed run, so Airflow tries again and shows it
+        cli.main(["bmkg", "--publish"])
+    assert len(live.builds) == 2 and state(db, raw.UNPUBLISHED) is None
+
+
 def dashboard_account(url):
     return make_conninfo(url, user="dashboard", password=os.environ.get("DASHBOARD_PASSWORD", "dashboard"))
 
@@ -269,7 +351,9 @@ def test_bmkg_health_counts_only_feeds_fetched_live(db, monkeypatch):
     assert state(db, "bmkg_gempaterkini_snapshot") is not None and state(db, "bmkg_autogempa_snapshot") is None
     assert state(db, "bmkg_inatews_snapshot") is not None  # the catalogue is fetched after the broken feed
     assert db.execute("select count(*) from raw.inatews_events").fetchone()[0] == 6
-    assert dashboard.load_health(db)["bmkg"] is None  # one feed never delivered: not green
+    health = dashboard.load_health(db)
+    assert health["bmkg"] is None  # one feed never delivered: not green
+    assert health["unpublished"] == state(db, raw.UNPUBLISHED) is not None  # what the others brought is not shown yet
     cli.main(["reload"])  # replaying files is not a live snapshot
     assert state(db, "bmkg_autogempa_snapshot") is None
 

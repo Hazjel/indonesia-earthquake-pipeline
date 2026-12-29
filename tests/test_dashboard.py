@@ -97,21 +97,38 @@ def test_monthly_counts_show_empty_months_as_zero():
     ("part", "age", "expected"),
     [("bmkg", timedelta(minutes=10), "ok"), ("bmkg", timedelta(minutes=45), "late"),
      ("bmkg", timedelta(hours=3), "stopped"), ("usgs", timedelta(hours=1), "ok"),
-     ("usgs", timedelta(hours=4), "late"), ("published", timedelta(hours=7), "stopped")],
+     ("usgs", timedelta(hours=4), "late"), ("published", timedelta(hours=7), "stopped"),
+     ("unpublished", timedelta(minutes=1), "ok"), ("unpublished", timedelta(minutes=45), "late"),
+     ("unpublished", timedelta(hours=3), "stopped")],
 )
 def test_freshness(part, age, expected):
     assert d.freshness(part, NOW - age, NOW) == expected
 
 
 def test_one_stopped_part_makes_the_whole_status_red():
-    health = {"bmkg": NOW, "usgs": NOW, "published": None}
-    assert d.overall_freshness(health, NOW) == "stopped"
-    assert d.overall_freshness({"bmkg": NOW, "usgs": NOW, "published": NOW}, NOW) == "ok"
-    assert d.overall_freshness({"bmkg": NOW, "usgs": NOW, "published": NOW, "backup": None}, NOW) == "ok"
+    health = {"bmkg": NOW, "usgs": NOW, "published": NOW, "unpublished": None, "backup": None}
+    assert d.overall_freshness(health, NOW) == "ok"  # nothing waits to be published; the backup is not the page's
+    assert d.overall_freshness({**health, "published": None}, NOW) == "stopped"
+
+
+def test_fresh_means_that_new_data_is_also_on_the_page():
+    health = {"bmkg": NOW - timedelta(minutes=8), "usgs": NOW - timedelta(minutes=55),
+              "published": NOW - timedelta(minutes=50), "unpublished": None}
+    checked = "BMKG dicek 8 menit lalu · USGS dicek 55 menit lalu"
+    assert (d.overall_freshness(health, NOW), d.freshness_note(health, NOW)) == ("ok", checked)
+    health["unpublished"] = NOW - timedelta(minutes=1)  # came in just now: its publish is running
+    assert (d.overall_freshness(health, NOW), d.freshness_note(health, NOW)) == ("ok", checked)
+
+    # Both checks are on time, but what BMKG sent 40 minutes ago is still not on the page: not "Segar".
+    health["unpublished"] = NOW - timedelta(minutes=40)
+    behind = "Data terbaru belum tampil. Halaman ini terakhir diperbarui 50 menit lalu."
+    assert (d.overall_freshness(health, NOW), d.freshness_note(health, NOW)) == ("late", behind)
+    assert not d.status_report({**health, "unpublished": NOW - timedelta(hours=3)}, NOW)["ok"]  # the monitor alarms
 
 
 def test_the_monitor_alarms_when_a_part_stopped_not_when_it_is_late():
     health = {"bmkg": NOW - timedelta(minutes=45), "usgs": NOW, "published": NOW, "backup": NOW - timedelta(days=8)}
+    assert d.status_report({**health, "unpublished": None}, NOW)["ok"]  # nothing waits: that is fine
     report = d.status_report(health, NOW)
     assert report["ok"] and report["parts"]["backup"] == {"state": "late", "last": "2026-12-09T03:00:00+00:00"}
     for part in health:
@@ -141,3 +158,12 @@ def test_monthly_counts_cover_the_selected_period():
     monthly = d.monthly_counts(df[df["earthquake_id"] == "a"], date(2018, 6, 1), date(2018, 10, 31))
     assert monthly["label"].tolist() == ["Jun 2018", "Jul 2018", "Agu 2018", "Sep 2018", "Okt 2018"]
     assert monthly["count"].tolist() == [0, 0, 1, 0, 0]
+
+
+def test_monthly_counts_split_off_the_quakes_only_bmkg_has():
+    df = quakes()  # December 2026: c only BMKG, d USGS
+    df.loc[3, "in_bmkg"] = True  # in both catalogues: comparable with earlier years, so not split off
+    december = d.monthly_counts(df).set_index("label").loc["Des 2026"]
+    assert (december["count"], december["usgs"], december["only_bmkg"]) == (2, 1, 1)
+    empty = d.monthly_counts(df.iloc[0:0], date(2026, 12, 1), date(2026, 12, 31))
+    assert empty[["count", "usgs", "only_bmkg"]].to_numpy().tolist() == [[0, 0, 0]]

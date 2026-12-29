@@ -21,6 +21,10 @@ from psycopg.types.json import Jsonb
 
 from quake import bmkg, boundaries, inatews, usgs
 
+# Row in raw.ingest_state: since when has something BMKG sent been waiting to be published? No row: nothing waits.
+# load_file() adds it together with the data, publish_marts() deletes it together with the publish.
+UNPUBLISHED = "bmkg_unpublished"
+
 DDL = """
 create extension if not exists postgis;
 create schema if not exists raw;
@@ -318,6 +322,11 @@ def load_file(conn: psycopg.Connection, path: Path) -> tuple[int, int]:
 
     if not rows:
         return 0, 0
+    if source in ("bmkg", "inatews") and not conn.execute(  # new content: land() keeps the old file for the same answer
+        f"select 1 from raw.{source}_events where source_file = %s limit 1", [path.as_posix()]
+    ).fetchone():
+        conn.execute("insert into raw.ingest_state (name, value) values (%s, now()) on conflict do nothing",
+                     [UNPUBLISHED])
     cur = conn.cursor()
     try:
         cur.executemany(sql, rows, returning=True)

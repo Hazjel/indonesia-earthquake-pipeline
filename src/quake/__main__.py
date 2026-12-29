@@ -1,6 +1,7 @@
 """Command line entry point: `uv run quake <command>`.
 
     bmkg      snapshot the three BMKG open-data feeds and BMKG's InaTEWS catalogue
+    bmkg --publish    same, then `transform` if BMKG sent anything new since the last publish
     usgs      incremental: USGS events added or revised since the last successful run (last 30 days)
     usgs --full   same, over the whole history since 2016 (weekly), with its own checkpoint
     backfill  USGS history in yearly windows (default 2016-01-01 .. now)
@@ -183,8 +184,27 @@ def publish_marts(conn, target: Path) -> None:
     # The dashboard's read-only account (raw.py). New tables start without rights, so this belongs to every publish.
     conn.execute("grant usage on schema published to dashboard")
     conn.execute("grant select on all tables in schema published to dashboard")
+    conn.execute("delete from raw.ingest_state where name = %s", [raw.UNPUBLISHED])  # nothing waits any more
     conn.commit()
     log.info("published %s for the dashboard", ", ".join(PUBLISHED_TABLES))
+
+
+def transform(conn, full_refresh: bool = False) -> None:
+    """dbt build, then publish if every blocking test passed."""
+    conn.commit()  # publish_marts() stamps the time its transaction started: that must not be before the build
+    with tempfile.TemporaryDirectory(prefix="quake-dbt-") as target:
+        code = run_dbt(conn, full_refresh, Path(target))
+        if code:
+            raise SystemExit(f"dbt build failed (exit code {code}), see the log above; "
+                             "the dashboard keeps showing the last data that passed every test")
+        publish_marts(conn, Path(target))
+
+
+def bmkg_data_waits(conn) -> bool:
+    """Has BMKG sent anything since the last publish? The first publish ever is the setup's job: before it, the USGS
+    history may be incomplete."""
+    published = conn.execute("select to_regclass('published.build_info')").fetchone()[0]
+    return bool(published) and raw.get_state(conn, raw.UNPUBLISHED) is not None
 
 
 def run_usgs(conn, client, start: datetime, end: datetime, updated_after: datetime | None = None) -> None:
@@ -200,7 +220,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="quake", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("bmkg")
+    snapshot = sub.add_parser("bmkg")
+    snapshot.add_argument("--publish", action="store_true",
+                          help="then build and publish, if BMKG sent anything new since the last publish")
     incremental = sub.add_parser("usgs")
     incremental.add_argument(
         "--full", action="store_true",
@@ -211,9 +233,9 @@ def main(argv: list[str] | None = None) -> None:
     backfill.add_argument("--end", type=utc, default=None, help="default: now")
     sub.add_parser("boundaries")
     sub.add_parser("reload")
-    transform = sub.add_parser("transform")
-    transform.add_argument("--full-refresh", action="store_true",
-                           help="recompute every model from scratch, incremental ones included")
+    build = sub.add_parser("transform")
+    build.add_argument("--full-refresh", action="store_true",
+                       help="recompute every model from scratch, incremental ones included")
     args = parser.parse_args(argv)
 
     now = datetime.now(UTC)
@@ -236,12 +258,7 @@ def main(argv: list[str] | None = None) -> None:
         raw.ensure_schema(conn)
         conn.commit()
         if args.command == "transform":
-            with tempfile.TemporaryDirectory(prefix="quake-dbt-") as target:
-                code = run_dbt(conn, args.full_refresh, Path(target))
-                if code:
-                    raise SystemExit(f"dbt build failed (exit code {code}), see the log above; "
-                                     "the dashboard keeps showing the last data that passed every test")
-                publish_marts(conn, Path(target))
+            transform(conn, args.full_refresh)
         elif args.command == "bmkg":
             snapshots = [(feed, "bmkg", feed, ".json", lambda f=feed: bmkg.fetch(client, f)) for feed in bmkg.FEEDS]
             snapshots.append(("inatews", "inatews", inatews.NAME, ".xml", lambda: inatews.fetch(client)))
@@ -255,6 +272,9 @@ def main(argv: list[str] | None = None) -> None:
                     raw.set_state(conn, f"bmkg_{feed}_snapshot", datetime.now(UTC))
                     conn.commit()
                 failed += not ok
+            # Asks what is waiting, not what this run brought: after a failed publish, the next run tries again.
+            if args.publish and bmkg_data_waits(conn):
+                transform(conn)
         elif args.command == "usgs":
             name = CHECKPOINT_FULL if args.full else CHECKPOINT
             checkpoint = raw.get_state(conn, name)

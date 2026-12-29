@@ -15,6 +15,7 @@ MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", 
 DEPTH_ORDER = ["dangkal", "menengah", "dalam", "tidak diketahui"]  # USGS sometimes publishes no depth
 BMKG_FEEDS = ("gempaterkini", "gempadirasakan", "autogempa", "inatews")  # inatews: the InaTEWS catalogue
 OUTSIDE_PROVINCES = "Di luar provinsi Indonesia"
+BMKG_SINCE = date(2026, 12, 1)  # the month in which this pipeline began to collect BMKG's data, small quakes included
 
 FACTS_SQL = """
 select f.earthquake_id, f.event_time_utc, f.event_date_wib, f.lat, f.lon, f.depth_km, f.depth_class,
@@ -80,6 +81,7 @@ def load_health(conn: psycopg.Connection) -> dict[str, datetime | None]:
     fetched and loaded. One feed that keeps failing is enough to show a warning; replaying files does not count.
     "published" is build_info.published_at: written by every publish, so it also tells the dashboard which
     publication is the newest (a checkpoint with greatest() would not change if the clock went back).
+    "unpublished" is the odd one out: since when BMKG data has been waiting to be published. None: nothing waits.
     "backup" is written by scripts/backup.sh and only concerns the owner (status_report), not the page.
     """
     rows = dict(conn.execute("select name, value from raw.ingest_state").fetchall())
@@ -87,7 +89,8 @@ def load_health(conn: psycopg.Connection) -> dict[str, datetime | None]:
     exists = conn.execute("select to_regclass('published.build_info')").fetchone()[0]  # not before the 1st publish
     published = conn.execute("select published_at from published.build_info").fetchone() if exists else None
     return {"bmkg": None if None in feeds else min(feeds), "usgs": rows.get("usgs_updated_after"),
-            "published": published[0] if published else None, "backup": rows.get("backup")}
+            "published": published[0] if published else None, "unpublished": rows.get("bmkg_unpublished"),
+            "backup": rows.get("backup")}
 
 
 # ------------------------------------------------------------------ filtering and numbers
@@ -124,14 +127,17 @@ def kpis(df: pd.DataFrame) -> dict:
 
 def monthly_counts(df: pd.DataFrame, start: date | None = None, end: date | None = None) -> pd.DataFrame:
     """Quakes per month (WIB dates), with empty months included as 0 so gaps are visible.
-    start/end: the selected period, so empty months at its edges show as 0 too (default: the data's range)."""
+    start/end: the selected period, so empty months at its edges show as 0 too (default: the data's range).
+    usgs / only_bmkg split the count: USGS has recorded the same way since 2016, so those numbers compare over the
+    years. The quakes only BMKG has start in December 2026 (BMKG_SINCE) and would look like a sudden rise."""
     months = pd.to_datetime(df["event_date_wib"]).dt.to_period("M")
     first = pd.Period(start, "M") if start else (months.min() if len(months) else None)
     last = pd.Period(end, "M") if end else (months.max() if len(months) else None)
     if first is None or last is None:
-        return pd.DataFrame({"month": [], "count": [], "label": []})
-    counts = months.value_counts().reindex(pd.period_range(first, last, freq="M"), fill_value=0)
-    out = pd.DataFrame({"month": counts.index.to_timestamp(), "count": counts.to_numpy()})
+        return pd.DataFrame({"month": [], "count": [], "usgs": [], "only_bmkg": [], "label": []})
+    every = pd.period_range(first, last, freq="M")
+    count, usgs = (m.value_counts().reindex(every, fill_value=0).to_numpy() for m in (months, months[df["in_usgs"]]))
+    out = pd.DataFrame({"month": every.to_timestamp(), "count": count, "usgs": usgs, "only_bmkg": count - usgs})
     out["label"] = [f"{MONTHS[m.month - 1]} {m.year}" for m in out["month"]]
     return out
 
@@ -259,13 +265,15 @@ def ago(ts: datetime | None, now: datetime | None = None) -> str:
     return f"{minutes // (24 * 60)} hari lalu"
 
 
-# How old each part may get before it counts as late or stopped. BMKG is snapshotted every 10 minutes,
-# USGS checked and the marts published every hour. The backup runs daily, but on a computer that is not always on;
-# for about 5 days nothing is at risk, because BMKG's catalogue still lists those quakes.
+# How old each part may get before it counts as late or stopped. BMKG is snapshotted every 10 minutes and published
+# when it sent something new; USGS is checked, and everything published, every hour. "unpublished": how long new BMKG
+# data may wait for that. The backup runs daily, but on a computer that is not always on; for about 5 days nothing is
+# at risk, because BMKG's catalogue still lists those quakes.
 FRESHNESS = {
     "bmkg": (timedelta(minutes=30), timedelta(hours=2)),
     "usgs": (timedelta(hours=2), timedelta(hours=6)),
     "published": (timedelta(hours=2), timedelta(hours=6)),
+    "unpublished": (timedelta(minutes=30), timedelta(hours=2)),
     "backup": (timedelta(days=7), timedelta(days=14)),
 }
 # Colour + word, never colour alone (validated status palette: good / warning / critical).
@@ -275,16 +283,26 @@ STATUS = {"ok": ("#0aac23", "Segar"), "late": ("#fbb315", "Terlambat"), "stopped
 def freshness(part: str, ts: datetime | None, now: datetime | None = None) -> str:
     """'ok', 'late' or 'stopped'."""
     if ts is None:
-        return "stopped"
+        return "ok" if part == "unpublished" else "stopped"
     late, stopped = FRESHNESS[part]
     age = (now or datetime.now(UTC)) - ts
     return "ok" if age <= late else "late" if age <= stopped else "stopped"
 
 
-def overall_freshness(health: dict, now: datetime | None = None) -> str:
-    """The worst status of the three parts that bring data: one bad part is enough to warn."""
+PUBLISHING = ("published", "unpublished")  # together: is what came in also on the page?
+
+
+def overall_freshness(health: dict, now: datetime | None = None, parts=("bmkg", "usgs", *PUBLISHING)) -> str:
+    """The worst status of these parts (default: all that bring data to the page): one bad part is enough to warn."""
     order = ["ok", "late", "stopped"]
-    return max((freshness(part, health[part], now) for part in ("bmkg", "usgs", "published")), key=order.index)
+    return max((freshness(part, health[part], now) for part in parts), key=order.index)
+
+
+def freshness_note(health: dict, now: datetime | None = None) -> str:
+    """Under the status on the first screen. The checks only say how fresh the page is if what they found is on it."""
+    if overall_freshness(health, now, PUBLISHING) != "ok":
+        return f"Data terbaru belum tampil. Halaman ini terakhir diperbarui {ago(health['published'], now)}."
+    return f"BMKG dicek {ago(health['bmkg'], now)} · USGS dicek {ago(health['usgs'], now)}"
 
 
 def status_report(health: dict, now: datetime | None = None) -> dict:
