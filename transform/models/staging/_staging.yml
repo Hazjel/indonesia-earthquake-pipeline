@@ -24,7 +24,9 @@ models:
                 values: [gempaterkini, gempadirasakan, autogempa]
 
   - name: stg_inatews__events
-    description: One row per quake in BMKG's InaTEWS catalogue (confirmed quakes, small ones included).
+    description: >
+      One row per quake in BMKG's InaTEWS catalogue (confirmed quakes, small ones included),
+      without the quakes BMKG has withdrawn.
     columns:
       - name: inatews_event_id
         data_tests: [unique, not_null]

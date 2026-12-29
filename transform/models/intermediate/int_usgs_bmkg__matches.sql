@@ -1,7 +1,7 @@
 -- Pairs of USGS and BMKG records that describe the same quake. There is no shared id, so:
 --   origin times at most var('match_max_seconds') apart, epicentres at most var('match_max_km') apart.
--- On 2026-12-16 the 17 real matches were all within 6 s and 39 km, and the unmatched BMKG quakes
--- had no USGS event at all within 10 minutes, so the limits sit far from both groups.
+-- On 2026-12-29, 81 of the 82 pairs were within 11 s and 75 km, and one quake under the Banda Sea was 18 s and
+-- 173 km apart. No other USGS quake within 60 s was closer than 800 km, so the limits sit in a wide gap.
 -- One-to-one: a pair is kept when each side is the other's closest candidate (time first, then distance).
 -- If two quakes compete for one partner, the loser stays unmatched; tests/warn_unmatched_bmkg_quake_with_a_candidate.sql
 -- reports that case (not seen so far) instead of a more complex assignment algorithm.

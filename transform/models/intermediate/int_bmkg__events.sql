@@ -15,6 +15,8 @@
 --    depth and magnitude come from the catalogue, because those are BMKG's newer numbers: in 12 days of snapshots
 --    it revised them until about 10 hours after a quake, while no feed ever changed a number it had published. So they
 --    can differ from the first number, the one in the news (quake of 18 Dec 2026: 6.8 in the feeds, later 6.3).
+--    Known limit: if BMKG moved a quake beyond the matching limits, it would no longer be a twin and have two rows;
+--    tests/warn_bmkg_quakes_close_together.sql reports a feed quake without a twin.
 --    InaTEWS also lists quakes far from Indonesia. Twins are matched first, on the whole catalogue (a twin just
 --    across the border still belongs to its feed quake); of the rest, only the project area is kept.
 --    Their id gets the prefix "inatews-", so it can never equal an id of the

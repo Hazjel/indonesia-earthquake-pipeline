@@ -1,4 +1,4 @@
-"""BMKG InaTEWS catalogue: the quakes BMKG's analysts confirmed in about the last 7 days, small ones included.
+"""BMKG InaTEWS catalogue: the ~200 newest quakes BMKG's analysts confirmed, small ones included.
 
 This is the XML file behind the map on inatews.bmkg.go.id. Unlike the open-data feeds (bmkg.py) it lists
 quakes from about M2 up and gives each one an id. It is not on BMKG's list of open data: it is undocumented and
@@ -63,7 +63,7 @@ def parse(body: bytes) -> list[tuple[InatewsEvent, dict]]:
     except (ElementTree.ParseError, LookupError) as exc:
         raise ValueError(f"InaTEWS response is not valid XML: {exc}") from exc
     items = [{child.tag: (child.text or "").strip() for child in quake} for quake in root.findall("gempa")]
-    if root.tag != "Infogempa" or not items:  # a 7-day window around Indonesia is never empty: treat as broken
+    if root.tag != "Infogempa" or not items:  # there are always newest quakes: an empty list is broken
         raise ValueError("InaTEWS response has no Infogempa/gempa entries")
     return [(InatewsEvent.model_validate(item), item) for item in items]
 

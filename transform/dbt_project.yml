@@ -13,7 +13,7 @@ clean-targets: ["target", "dbt_packages"]
 vars:
   start_date: "2016-01-01"     # first day of the history (dim_date)
   match_max_seconds: 60        # USGS and BMKG record the same quake: origin times this close...
-  match_max_km: 100            # ...and epicentres this close (observed: <= 6 s and <= 39 km)
+  match_max_km: 200            # ...and epicentres this close (see int_usgs_bmkg__matches.sql)
   offshore_max_km: 370         # a sea quake gets the nearest province within 200 nautical miles
   bmkg_area_margin: 1          # BMKG's feeds: keep quakes up to this many degrees outside the USGS query box
 
