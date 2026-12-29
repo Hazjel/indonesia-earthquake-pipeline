@@ -180,6 +180,9 @@ def publish_marts(conn, target: Path) -> None:
                %s::int as tests_warned
     """, [results["metadata"]["dbt_version"], kinds.count(("model", "success")),
           kinds.count(("test", "pass")), kinds.count(("test", "warn"))])
+    # The dashboard's read-only account (raw.py). New tables start without rights, so this belongs to every publish.
+    conn.execute("grant usage on schema published to dashboard")
+    conn.execute("grant select on all tables in schema published to dashboard")
     conn.commit()
     log.info("published %s for the dashboard", ", ".join(PUBLISHED_TABLES))
 

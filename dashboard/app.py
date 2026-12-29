@@ -1,4 +1,4 @@
-"""Dashboard: `uv run streamlit run dashboard/app.py` (or the `dashboard` service in docker compose).
+"""Dashboard: `uv run streamlit run dashboard/app.py` (the `dashboard` service in docker compose runs server.py).
 
 Layout follows docs/design-thinking-dashboard.md: the top layer answers four questions without scrolling
 (where do quakes happen most, the latest quakes, the trend, can the data be trusted); detail tabs follow.
@@ -115,11 +115,11 @@ def wait_and_retry(message: str):
 try:
     version = health()["published"]
     snap = snapshot(version)
-except psycopg.errors.UndefinedTable:  # schema `published` does not exist yet
+except (psycopg.errors.UndefinedTable, psycopg.errors.InsufficientPrivilege):  # nothing published (for us) yet
     wait_and_retry("Data pertama sedang disiapkan oleh pipeline (unduh riwayat USGS lalu tes dbt; "
                    "pada instalasi baru bisa 10–20 menit). Halaman ini memeriksa lagi setiap 30 detik.")
-except psycopg.OperationalError:
-    wait_and_retry("Database belum bisa dihubungi. Halaman ini mencoba lagi setiap 30 detik.")
+except psycopg.OperationalError:  # unreachable, or a fresh install whose pipeline has not made our account yet
+    wait_and_retry("Database belum siap. Halaman ini mencoba lagi setiap 30 detik.")
 df_all = snap["facts"]
 if df_all.empty:
     wait_and_retry("Belum ada data gempa yang lolos tes. Halaman ini memeriksa lagi setiap 30 detik.")
@@ -246,7 +246,8 @@ with recent_card:
             f"<div><div class='qk-place'>{html.escape(d.location_label(q))}</div>"
             f"<div class='qk-meta'>{html.escape(' · '.join(meta))}</div></div></div>")
     st.html("".join(rows) if rows else f"<p class='qk-note'>{NO_MATCH}</p>")
-    st.caption("Di berita, angka magnitudo biasa disebut 'SR'.")
+    st.caption("Di berita, angka magnitudo biasa disebut 'SR'. Angka BMKG di sini mengikuti perhitungan terbarunya, "
+               "jadi bisa berbeda dari berita pertama.")
 
 # ------------------------------------------------------------------ detail tabs
 AXES = dict(plot_bgcolor="white", margin=dict(l=0, r=0, t=10, b=0))

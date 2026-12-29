@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 from test_raw import FIXTURES, T0, bmkg_doc, usgs_doc
 
 import quake.__main__ as cli
@@ -213,6 +214,35 @@ def test_publish_copies_the_marts_in_one_step(db, monkeypatch, tmp_path):
         db.commit()
 
 
+def dashboard_account(url):
+    return make_conninfo(url, user="dashboard", password=os.environ.get("DASHBOARD_PASSWORD", "dashboard"))
+
+
+def test_dashboard_account_reads_what_is_published_and_nothing_else(db, test_db_url, monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "MARTS_SCHEMA", "test_marts")
+    monkeypatch.setattr(cli, "PUBLISHED_TABLES", ("dim_date",))
+    db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
+    db.execute("create schema test_marts; create table test_marts.dim_date as select 1 as d")
+    db.commit()
+    try:
+        cli.publish_marts(db, write_build(tmp_path / "build", {"model.quake.x": "success", "test.quake.a": "pass"}))
+        with psycopg.connect(dashboard_account(test_db_url)) as reader:
+            for allowed in ("published.dim_date", "published.build_info", "raw.ingest_state"):
+                reader.execute(f"select * from {allowed}")
+            for forbidden in ("select * from raw.bmkg_events", "select * from test_marts.dim_date",
+                              "delete from published.dim_date", "drop table published.dim_date",
+                              "update raw.ingest_state set value = now()", "create table published.x (a int)",
+                              "create table public.x (a int)", "copy raw.ingest_state to program 'true'"):
+                reader.commit()
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    reader.execute(forbidden)
+                reader.rollback()
+    finally:
+        db.rollback()
+        db.execute("drop schema if exists test_marts cascade; drop schema if exists published cascade")
+        db.commit()
+
+
 @pytest.mark.parametrize("statuses, nodes", [
     ({"model.quake.x": "success", "test.quake.a": "fail"}, None),  # a failed test
     ({"model.quake.x": "success", "test.quake.a": "skipped"}, None),
@@ -271,7 +301,7 @@ def test_dashboard_reads_in_the_publishers_lock_order(db, test_db_url, monkeypat
     try:
         cli.publish_marts(db, target)
         result = {}
-        with psycopg.connect(test_db_url) as publisher, psycopg.connect(test_db_url) as reader:
+        with psycopg.connect(test_db_url) as publisher, psycopg.connect(dashboard_account(test_db_url)) as reader:
             publisher.execute("set lock_timeout = '5s'")
             # The publisher has started: it holds the fact table (its first drop).
             publisher.execute("lock table published.fct_earthquakes in access exclusive mode")

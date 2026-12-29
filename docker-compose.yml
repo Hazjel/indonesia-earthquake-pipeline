@@ -29,6 +29,7 @@ x-airflow-common: &airflow-common
     # What the pipeline tasks need (read by `python -m quake` and by transform/profiles.yml)
     PYTHONPATH: /opt/project/src
     DATABASE_URL: postgresql://${POSTGRES_USER:-quake}:${POSTGRES_PASSWORD:-quake}@db:5432/${POSTGRES_DB:-quake}
+    DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-dashboard}   # the pipeline creates the dashboard's account
     QUAKE_DATA_DIR: /opt/project/data/raw
     POSTGRES_HOST: db
     POSTGRES_PORT: "5432"
@@ -39,6 +40,7 @@ x-airflow-common: &airflow-common
     - .:/opt/project                      # code, DAGs, dbt project and the landing zone (data/raw)
     - airflow-logs:/opt/airflow/logs
   user: "${AIRFLOW_UID:-50000}:0"
+  networks: [airflow]        # apart from the public dashboard, which must not reach Airflow or its database
   restart: unless-stopped    # comes back after a Docker restart; stays down after `docker compose stop`
   depends_on: &airflow-depends-on
     airflow-db:
@@ -64,15 +66,19 @@ services:
       retries: 10
 
   # Reads only schema `published` (marts that passed every dbt test) plus a few pipeline timestamps.
+  # The public part, so it gets no more than that: a read-only database account, only the folders it needs
+  # (not .env), and no way to reach Airflow.
   dashboard:
     build:
       context: .
       dockerfile: dashboard/Dockerfile
     image: quake-dashboard
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-quake}:${POSTGRES_PASSWORD:-quake}@db:5432/${POSTGRES_DB:-quake}
+      DATABASE_URL: postgresql://dashboard:${DASHBOARD_PASSWORD:-dashboard}@db:5432/${POSTGRES_DB:-quake}
     volumes:
-      - .:/opt/project:ro
+      - ./dashboard:/opt/project/dashboard:ro
+      - ./src:/opt/project/src:ro
+      - ./.streamlit:/opt/project/.streamlit:ro
     ports:
       - "127.0.0.1:8501:8501"
     restart: unless-stopped
@@ -134,6 +140,7 @@ services:
       POSTGRES_USER: airflow
       POSTGRES_PASSWORD: airflow
       POSTGRES_DB: airflow
+    networks: [airflow]
     volumes:
       - airflow-db:/var/lib/postgresql/data
     restart: unless-stopped
@@ -181,6 +188,7 @@ services:
   airflow-scheduler:
     <<: *airflow-common
     command: scheduler
+    networks: [airflow, default]   # runs the pipeline steps, so it also needs the warehouse
     healthcheck:
       test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
       interval: 30s
@@ -205,6 +213,9 @@ services:
       <<: *airflow-depends-on
       airflow-init:
         condition: service_completed_successfully
+
+networks:
+  airflow:
 
 volumes:
   pgdata:

@@ -9,12 +9,14 @@ Loading always reads from a landed file, so the database can be rebuilt by repla
 
 import hashlib
 import json
+import os
 import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
+from psycopg.sql import SQL
 from psycopg.types.json import Jsonb
 
 from quake import bmkg, boundaries, inatews, usgs
@@ -112,6 +114,10 @@ create index if not exists countries_geom_idx on raw.countries using gist (geom)
 -- ...and "which polygons are within N metres?" on the curved earth (ST_DWithin on geography).
 create index if not exists provinces_geog_idx on raw.provinces using gist ((geom::geography));
 create index if not exists countries_geog_idx on raw.countries using gist ((geom::geography));
+
+-- The dashboard's account (see ensure_schema()) reads the checkpoints for the data-health status.
+grant usage on schema raw to dashboard;
+grant select on raw.ingest_state to dashboard;
 """
 
 # Simplified boundary files can contain self-intersections; ST_MakeValid repairs them so that
@@ -187,6 +193,13 @@ returning (xmax = 0) as inserted
 
 
 def ensure_schema(conn: psycopg.Connection) -> None:
+    # The public dashboard has its own account. It may read what is published (publish_marts()) and the checkpoints,
+    # nothing else, so a mistake or a break-in there cannot read, change or delete the rest.
+    # Like POSTGRES_PASSWORD, DASHBOARD_PASSWORD only counts when the account is created. It is sent as a hash.
+    if not conn.execute("select 1 from pg_roles where rolname = 'dashboard'").fetchone():
+        password = os.environ.get("DASHBOARD_PASSWORD", "dashboard").encode()
+        hashed = conn.pgconn.encrypt_password(password, b"dashboard", b"scram-sha-256").decode()
+        conn.execute(SQL("create role dashboard login password {}").format(hashed))
     conn.execute(DDL)
 
 
