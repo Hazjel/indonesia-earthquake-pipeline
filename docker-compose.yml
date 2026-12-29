@@ -119,6 +119,7 @@ services:
     hostname: gempa
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_AUTH_ONCE: "true"                  # a restart uses the login kept in the volume, never the old key
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "true"                  # no extra privileges; only serves, never routes traffic
       TS_SERVE_CONFIG: /config/serve.json   # Funnel on 443 -> dashboard:8501
