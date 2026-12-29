@@ -14,7 +14,7 @@ An end-to-end ELT pipeline that collects earthquake data around Indonesia from t
 |---|---|
 | Earthquakes in the warehouse | 24,466 (January 2016 to December 2026) |
 | dbt | 13 models, 2 seeds, 75 data tests (71 blocking, 4 warnings) |
-| pytest | 127 tests (parsers, idempotency, backfill limits, checkpoints, locking, dashboard logic and page) |
+| pytest | 131 tests (parsers, idempotency, backfill limits, checkpoints, locking, database rights, dashboard logic and page) |
 | Schedules | BMKG every 10 min, USGS hourly, full USGS revision check weekly |
 
 *Numbers from a build on 29 December 2026.*
@@ -65,7 +65,7 @@ flowchart LR
 1. **Extract.** `quake bmkg|usgs|backfill|boundaries` fetches the sources sparingly (USGS requests 1 s apart, BMKG's three feeds and its InaTEWS catalogue once per 10-minute snapshot, the maps once) and validates every record with pydantic: coordinates like `8.89 LS`, UTC timestamps, no NaN. The raw response is saved unchanged to a landing zone first (`data/raw/<source>/<date>/<time>_<name>_<hash>.json`, `.xml` for InaTEWS), so any load can be replayed with `quake reload`.
 2. **Load.** Records are upserted into the `raw` schema. Loading the same file again adds no rows (it only refreshes load timestamps); a revised USGS event replaces the old version only when it is newer, and an InaTEWS quake only when its snapshot is not older. During a live fetch, a response that fails validation is quarantined as `*.json.bad` (or `*.xml.bad`) and the run is marked failed; `quake reload` reports bad files and fails without moving them.
 3. **Transform.** dbt builds `staging` → `intermediate` → `marts`. This is where BMKG snapshots are deduplicated, InaTEWS quakes are merged with the BMKG feeds, the same quake in USGS and BMKG is matched, and every quake gets a location (province on land, nearest province at sea, a neighbouring country, or open ocean) with PostGIS.
-4. **Publish and serve.** Only when every model ran and every blocking test passed (warning tests are reported, not blocking), `quake transform` copies the marts into the `published` schema in one transaction. The dashboard's numbers, maps and charts come only from `published`; its freshness status also reads the pipeline's heartbeats in `raw.ingest_state`.
+4. **Publish and serve.** Only when every model ran and every blocking test passed (warning tests are reported, not blocking), `quake transform` copies the marts into the `published` schema in one transaction. The dashboard's numbers, maps and charts come only from `published`; its freshness status also reads the pipeline's heartbeats in `raw.ingest_state`. Its database account can read those two and nothing else.
 5. **Orchestrate.** Four Airflow DAGs call the same CLI. Airflow holds no data logic, so every step also runs by hand and is tested without Airflow.
 
 ## How to run
@@ -238,12 +238,14 @@ One row in `fct_earthquakes` is one earthquake after matching: a USGS event, a B
 | **Incremental USGS with checkpoints** | Hourly: changes since the last successful run (1-hour overlap, last 30 days); weekly: the whole history, with its own checkpoint. A checkpoint only moves after a fully successful run. | Revisions older than 30 days wait for the weekly run. |
 | **Backfill in calendar-year windows, bisected above 20,000 events** | USGS refuses larger queries; a year with a big aftershock sequence is split automatically. | More requests in dense years (USGS requests are paused 1 s apart). |
 | **BMKG as 10-minute snapshots** | The only way to build a BMKG history from a feed that shows ~15 quakes. | BMKG history starts with what the feeds showed at the first snapshot (December 2026; the M5+ feed then still listed quakes back to late November); gaps while the pipeline is down. |
-| **BMKG's InaTEWS catalogue as a fourth BMKG feed** | The open feeds list only M5+ and felt quakes. The XML file behind the map on inatews.bmkg.go.id lists every quake BMKG's analysts confirmed in the last ~7 days, from about M2 (about 170 a week around Indonesia), each with an id. | Not on BMKG's open-data list: undocumented, so it can change or disappear without notice. BMKG computes its values separately, so a quake also in the feeds is matched to it (same rule as below) and the feed values win. Monthly counts jump from December 2026; compare years with magnitude ≥ 4. |
+| **BMKG's InaTEWS catalogue as a fourth BMKG feed** | The open feeds list only M5+ and felt quakes. The XML file behind the map on inatews.bmkg.go.id lists every quake BMKG's analysts confirmed in the last ~7 days, from about M2 (about 170 a week around Indonesia), each with an id. | Not on BMKG's open-data list: undocumented, so it can change or disappear without notice. For small quakes its depth is often a fixed 10 km. Monthly counts jump from December 2026; compare years with magnitude ≥ 4. |
+| **BMKG's newest numbers win** | A quake in both the feeds and the catalogue is matched (same rule as below) and gets the catalogue's time, position, depth and magnitude. In 12 days of snapshots BMKG revised those until about 10 hours after a quake, while no feed ever changed a number it had published. For the 14 such quakes USGS also has, the average magnitude difference to USGS fell from 0.30 to 0.19. | A magnitude can differ from the first one in the news (18 December 2026: first 6.8, later 6.3); the dashboard says so. |
 | **Matching USGS ↔ BMKG** as mutual nearest within 60 s and 100 km | One quake should appear once, with both magnitudes. Mutual nearest avoids two BMKG quakes claiming one USGS quake. | Thresholds are judgement calls; warning tests flag doubtful cases. |
 | **Exact nearest province** (geography distance, KNN only as an upper bound) | On land, the province or country it is in. At sea: open ocean if all land is more than 370 km away (Indonesia's EEZ width), a neighbouring country if that country is closer than any Indonesian province, otherwise the nearest province. | The location model is the slowest step, so it is incremental, keyed on coordinates plus a fingerprint of the maps and rules. |
 | **Magnitudes are not converted to "SR" (Richter)** | Indonesian media say "SR", but modern catalogues use other scales (mb, Mw) and there is no honest conversion. The dashboard shows "Magnitudo 5,4 (BMKG)" or "(USGS, mb)". | Readers have to learn one sentence: "the news calls this SR". |
 | **One PostgreSQL advisory lock** for every pipeline step | Ingestion and dbt never overlap, whether started by Airflow or by hand. Airflow pools were tried first, but they do not cover manual runs. | The lock is cooperative: a raw SQL session can still bypass it. |
 | **Write-audit-publish** (`published` schema) | A failed test never reaches the dashboard; readers see the old set or the new set, never a mix. The dashboard reads facts, maps and build info in one transaction, in the publisher's lock order. | One copy of the marts (small here). |
+| **The public page can only read** | Its database account may read `published` and the heartbeats, its container gets neither `.env` nor a route to Airflow. A mistake or a break-in there cannot change the data. | One more password to set on a shared server (`DASHBOARD_PASSWORD`). |
 | **Streamlit** instead of Metabase or Power BI | Everything is code: reviewed, tested (the numbers and wording are pure functions covered by pytest) and started by `docker compose up`. | Business users cannot build their own charts; `published` can be connected to a BI tool later. |
 
 The dashboard design process (personas, problem statement, ideas, prototype tests) is in [docs/design-thinking-dashboard.md](docs/design-thinking-dashboard.md).
@@ -253,8 +255,25 @@ The dashboard design process (personas, problem statement, ideas, prototype test
 - **dbt tests on every build:** uniqueness, not-null, relationships, accepted values, plus project rules: every BMKG, InaTEWS and USGS quake in the project area appears exactly once after merging, every fact row comes from a source, matches respect the time and distance limits, all 34 provinces exist, every quake has a location computed with the current maps and rules.
 - **Known source quirks are handled, so they do not stop the next publish:** USGS sometimes gives a quake a new id (staging keeps only the row updated last; a blocking test checks from the raw rows that no quake is lost or doubled), and BMKG's feeds also list quakes far outside Indonesia (left out by one rule, `transform/macros/in_area.sql`, that the models and the tests share). Both cases are in the CI sample data.
 - **Warning tests** flag cases that need a human (BMKG feeds that disagree, BMKG quakes close together, unmatched BMKG quakes with a USGS candidate, a USGS event split in two). They are reported, not blocking.
-- **Failures are visible:** every command exits non-zero on failure and Airflow retries, times out and marks the run red. Exit code 99 means "not ready yet" and shows as skipped.
+- **Failures are visible:** every command exits non-zero on failure and Airflow retries, times out and marks the run red. Exit code 99 means "not ready yet" and shows as skipped. An empty list from BMKG counts as a failure too.
 - **Freshness on the dashboard:** BMKG (worst of its three feeds and the InaTEWS catalogue), USGS and the last publication each show green, yellow or red based on their schedules, re-checked every minute.
+- **Alerts from outside the server:** the dashboard also answers at [`/status`](https://gempa.tail03faae.ts.net/status): 200, or 503 when BMKG has stopped for 2 hours, USGS or publishing for 6 hours, or the backup for 14 days. `.github/workflows/monitor.yml` asks it every 3 hours, and GitHub e-mails the owner when that fails. It checks the result, not single tasks, so it catches a failed test, a stuck scheduler and a dead server alike.
+
+## Backup and restore
+
+BMKG keeps no history, so the landed files in `data/raw` are the one thing that cannot be downloaded again. `scripts/backup.sh` copies them from the server to another computer (daily, started there, so the server has no access to the backup). It checks every file against the hash in its name and never deletes anything from the backup.
+
+To restore, put the files back before the first start and load them once; the setup DAG does the rest:
+
+```bash
+ssh <user@server> mkdir -p <project folder>/data
+scp -r <backup folder>/raw <user@server>:<project folder>/data/
+# then on the server, in the project folder:
+docker compose up -d
+docker compose exec airflow-scheduler sh -c 'cd /opt/project && /opt/quake-venv/bin/python -m quake reload'
+```
+
+Tested on 29 December 2026 with a real backup and an empty database: all 24,953 raw rows and every published earthquake came back identical to production, in about 5 minutes (1 to load, 4 for dbt).
 
 ## CI
 
@@ -268,7 +287,8 @@ The dashboard design process (personas, problem statement, ideas, prototype test
 - Province borders are the 34 provinces of 2017. The four newer Papua provinces (2022) are counted under Papua or Papua Barat.
 - Quakes at sea are attributed to the nearest land (an Indonesian province or a neighbouring country) within 370 km; that is an attribution rule, not an administrative fact.
 - Airflow runs with LocalExecutor on one machine, and credentials in `docker-compose.yml` are local development defaults, not suitable for a shared server.
-- Freshness is shown on the dashboard, but there is no alerting (e-mail, chat) yet.
+- Alerts can come hours late: the check runs every 3 hours and GitHub may delay it. GitHub also stops scheduled workflows in a public repository after 60 days without activity.
+- The backup goes to one laptop that is not always on.
 
 ## Project structure
 
@@ -278,6 +298,7 @@ transform/          dbt project: staging, intermediate, marts, tests, seeds, ana
 dags/               Airflow DAGs (call the CLI)
 dashboard/          Streamlit app and its Dockerfile
 airflow/            Airflow image (separate virtualenv for the pipeline and dbt)
+scripts/            backup of the landed files
 tests/              pytest, sample data and CI fixtures
 docs/               dashboard design notes, diagrams
 ```

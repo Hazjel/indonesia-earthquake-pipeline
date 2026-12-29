@@ -1,0 +1,23 @@
+name: Monitor
+
+# Is the live dashboard up, and does the pipeline behind it still deliver? Asked from outside the server, so a server
+# that is down is noticed too. When a run fails, GitHub e-mails whoever last changed the schedule below.
+on:
+  schedule:
+    - cron: "23 */3 * * *"  # not on the hour, when GitHub is busiest and may skip runs
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # /status: dashboard/server.py. The retries outlast a restart of the dashboard. Fails on an error status (503:
+      # a part has stopped), on no answer, and on an answer that is not the expected JSON.
+      - name: Ask the dashboard how the pipeline is doing
+        shell: bash
+        run: |
+          curl --silent --show-error --fail-with-body --max-time 30 --retry 3 --retry-delay 60 --retry-all-errors \
+            https://gempa.tail03faae.ts.net/status | jq -e '.parts // ., .ok'

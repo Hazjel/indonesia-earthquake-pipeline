@@ -22,4 +22,4 @@ ENV PATH="/opt/venv/bin:$PATH" PYTHONPATH=/opt/project/src HOME=/tmp
 WORKDIR /opt/project
 USER nobody
 EXPOSE 8501
-CMD ["streamlit", "run", "dashboard/app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
+CMD ["streamlit", "run", "dashboard/server.py", "--server.port", "8501", "--server.address", "0.0.0.0"]

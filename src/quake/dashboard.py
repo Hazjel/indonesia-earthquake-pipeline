@@ -74,19 +74,20 @@ def load_snapshot(conn: psycopg.Connection) -> dict:
 
 
 def load_health(conn: psycopg.Connection) -> dict[str, datetime | None]:
-    """When each part of the pipeline last delivered: BMKG snapshot, USGS check, published marts.
+    """When each part of the pipeline last delivered: BMKG snapshot, USGS check, published marts, backup.
 
     BMKG counts as its worst feed: each live snapshot (`quake bmkg`) records a heartbeat per feed that was
     fetched and loaded. One feed that keeps failing is enough to show a warning; replaying files does not count.
     "published" is build_info.published_at: written by every publish, so it also tells the dashboard which
     publication is the newest (a checkpoint with greatest() would not change if the clock went back).
+    "backup" is written by scripts/backup.sh and only concerns the owner (status_report), not the page.
     """
     rows = dict(conn.execute("select name, value from raw.ingest_state").fetchall())
     feeds = [rows.get(f"bmkg_{feed}_snapshot") for feed in BMKG_FEEDS]
     exists = conn.execute("select to_regclass('published.build_info')").fetchone()[0]  # not before the 1st publish
     published = conn.execute("select published_at from published.build_info").fetchone() if exists else None
     return {"bmkg": None if None in feeds else min(feeds), "usgs": rows.get("usgs_updated_after"),
-            "published": published[0] if published else None}
+            "published": published[0] if published else None, "backup": rows.get("backup")}
 
 
 # ------------------------------------------------------------------ filtering and numbers
@@ -259,11 +260,13 @@ def ago(ts: datetime | None, now: datetime | None = None) -> str:
 
 
 # How old each part may get before it counts as late or stopped. BMKG is snapshotted every 10 minutes,
-# USGS checked and the marts published every hour.
+# USGS checked and the marts published every hour. The backup runs daily, but on a computer that is not always on;
+# up to 7 days nothing is at risk, because BMKG's catalogue still lists those quakes.
 FRESHNESS = {
     "bmkg": (timedelta(minutes=30), timedelta(hours=2)),
     "usgs": (timedelta(hours=2), timedelta(hours=6)),
     "published": (timedelta(hours=2), timedelta(hours=6)),
+    "backup": (timedelta(days=7), timedelta(days=14)),
 }
 # Colour + word, never colour alone (validated status palette: good / warning / critical).
 STATUS = {"ok": ("#0aac23", "Segar"), "late": ("#fbb315", "Terlambat"), "stopped": ("#dc3c3d", "Berhenti")}
@@ -279,6 +282,12 @@ def freshness(part: str, ts: datetime | None, now: datetime | None = None) -> st
 
 
 def overall_freshness(health: dict, now: datetime | None = None) -> str:
-    """The worst status of the three parts: one bad part is enough to warn."""
+    """The worst status of the three parts that bring data: one bad part is enough to warn."""
     order = ["ok", "late", "stopped"]
-    return max((freshness(part, ts, now) for part, ts in health.items()), key=order.index)
+    return max((freshness(part, health[part], now) for part in ("bmkg", "usgs", "published")), key=order.index)
+
+
+def status_report(health: dict, now: datetime | None = None) -> dict:
+    """For the monitor (dashboard/server.py). ok: nothing has stopped; a part that is only late may still recover."""
+    parts = {part: {"state": freshness(part, ts, now), "last": ts and ts.isoformat()} for part, ts in health.items()}
+    return {"ok": all(part["state"] != "stopped" for part in parts.values()), "parts": parts}

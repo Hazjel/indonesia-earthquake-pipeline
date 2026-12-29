@@ -1,8 +1,9 @@
 """The page itself (dashboard/app.py), run by Streamlit's AppTest on a few made-up quakes: no database needed."""
 
 import json
+import runpy
 from contextlib import nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
@@ -84,3 +85,24 @@ def test_every_step_of_the_animation_replaces_every_depth_class(page):
     assert [frame["name"] for frame in frames] == ["Mar 2016", "Agu 2018", "Sep 2018", "Des 2026"]
     # A class without quakes in a month must still be in the step, or the map keeps the dots of the month before.
     assert all([trace["name"] for trace in frame["data"]] == d.DEPTH_ORDER for frame in frames)
+
+
+def test_status_address_answers_503_when_something_is_wrong(monkeypatch):
+    now = datetime.now(UTC)
+    health = {"bmkg": now, "usgs": now, "published": now, "backup": now}
+    status = runpy.run_path(str(APP.parent / "server.py"))["status"]  # a new one each time: it remembers a minute
+    monkeypatch.setattr(psycopg, "connect", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(d, "load_health", lambda conn: health)
+    assert status(None).status_code == 200
+
+    health["published"] = now - timedelta(hours=7)
+    status = runpy.run_path(str(APP.parent / "server.py"))["status"]
+    answer = status(None)
+    assert answer.status_code == 503 and json.loads(answer.body)["parts"]["published"]["state"] == "stopped"
+
+    def no_database(*args, **kwargs):
+        raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(psycopg, "connect", no_database)
+    status = runpy.run_path(str(APP.parent / "server.py"))["status"]
+    assert status(None).status_code == 503

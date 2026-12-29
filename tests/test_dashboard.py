@@ -107,6 +107,16 @@ def test_one_stopped_part_makes_the_whole_status_red():
     health = {"bmkg": NOW, "usgs": NOW, "published": None}
     assert d.overall_freshness(health, NOW) == "stopped"
     assert d.overall_freshness({"bmkg": NOW, "usgs": NOW, "published": NOW}, NOW) == "ok"
+    assert d.overall_freshness({"bmkg": NOW, "usgs": NOW, "published": NOW, "backup": None}, NOW) == "ok"
+
+
+def test_the_monitor_alarms_when_a_part_stopped_not_when_it_is_late():
+    health = {"bmkg": NOW - timedelta(minutes=45), "usgs": NOW, "published": NOW, "backup": NOW - timedelta(days=8)}
+    report = d.status_report(health, NOW)
+    assert report["ok"] and report["parts"]["backup"] == {"state": "late", "last": "2026-12-09T03:00:00+00:00"}
+    for part in health:
+        assert not d.status_report({**health, part: None}, NOW)["ok"]  # never ran
+        assert not d.status_report({**health, part: NOW - timedelta(days=15)}, NOW)["ok"]
 
 
 def test_felt_text_never_shows_none_or_nan():
