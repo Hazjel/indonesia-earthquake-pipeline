@@ -28,6 +28,9 @@
 -- polygon within that bound, using the same distance it is ranked by, so none can be missed; (3) the
 -- closest in km wins. Distances are computed only for quakes at sea, and only against countries near
 -- Indonesia.
+--
+-- Every quake also gets the nearest Indonesian city ("43 km barat daya Ruteng"), wherever it is: people know a city
+-- better than coordinates, and BMKG describes a quake the same way. There are only 501, so each one is measured.
 with quakes as (
     select u.earthquake_id, u.lat, u.lon, st_setsrid(st_makepoint(u.lon, u.lat), 4326) as point
     from {{ ref('int_earthquakes__unified') }} as u
@@ -121,6 +124,17 @@ select
     case
         when c.location_type = 'foreign' then coalesce(c.land_country, c.nearest_country)
     end                                                     as country_code,
-    coalesce(least(c.province_km, c.country_km), 0)         as distance_to_land_km   -- 0 on land
+    coalesce(least(c.province_km, c.country_km), 0)         as distance_to_land_km,  -- 0 on land
+    city.city                                               as nearest_city,
+    city.km                                                 as nearest_city_km,
+    (array['utara', 'timur laut', 'timur', 'tenggara', 'selatan', 'barat daya', 'barat', 'barat laut'])[
+        1 + floor(degrees(coalesce(st_azimuth(city.point, q.point::geography), 0)) / 45 + 0.5)::int % 8
+    ]                                                       as nearest_city_direction   -- from the city to the quake
 from quakes as q
 join classified as c using (earthquake_id)
+cross join lateral (
+    select n.city, n.point, st_distance(n.point, q.point::geography) / 1000 as km
+    from (select city, geoname_id, st_makepoint(lon, lat)::geography as point from {{ ref('cities') }}) as n
+    order by km, n.geoname_id
+    limit 1
+) as city

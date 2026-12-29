@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 # Bounding box around Indonesia. Exact province assignment happens later with polygons (M2).
@@ -21,11 +21,13 @@ class TooManyEvents(Exception):
 
 
 class UsgsEvent(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     event_id: str
     time_utc: datetime
     updated_utc: datetime
-    lon: float
-    lat: float
+    lon: float = Field(ge=-180, le=180)
+    lat: float = Field(ge=-90, le=90)
     depth_km: float | None
     magnitude: float | None
     mag_type: str | None

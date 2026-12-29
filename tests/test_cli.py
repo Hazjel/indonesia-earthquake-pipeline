@@ -375,6 +375,7 @@ def test_dashboard_reads_in_the_publishers_lock_order(db, test_db_url, monkeypat
             'USGS'::text as primary_source, true as in_usgs, false as in_bmkg, 'land'::text as location_type,
             'ID-XX'::text as province_iso, null::text as country_name_id, false as has_felt_report,
             null::text as felt_description, null::text as tsunami_potential, 5.0 as usgs_magnitude,
+            'Y'::text as nearest_city, 1.5 as nearest_city_km, 'utara'::text as nearest_city_direction,
             'mb'::text as usgs_magnitude_type, null::numeric as bmkg_magnitude,
             null::numeric as source_time_diff_s, null::numeric as source_distance_km;
         create table test_marts.dim_province as select 'ID-XX'::text as province_iso, 'X'::text as province_name,

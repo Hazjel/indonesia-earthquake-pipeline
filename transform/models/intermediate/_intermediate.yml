@@ -43,7 +43,10 @@ models:
         data_tests: [unique, not_null]
 
   - name: int_earthquakes__located
-    description: Unified earthquakes with location type, province and distance to land.
+    description: Unified earthquakes with location type, province, distance to land and nearest city.
     columns:
       - name: earthquake_id
         data_tests: [unique, not_null]
+      - name: nearest_city_direction
+        description: Where the quake is, seen from the city (eight directions, in Indonesian).
+        data_tests: [not_null]

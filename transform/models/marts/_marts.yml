@@ -6,7 +6,9 @@ models:
       Both catalogues' magnitudes are kept; nothing is converted to the Richter scale.
     columns:
       - name: earthquake_id
-        description: USGS event id, or 'bmkg-<UTC time>' for quakes only BMKG recorded.
+        description: >
+          USGS event id. For quakes only BMKG recorded: 'bmkg-<UTC time>' (from its open-data feeds) or
+          'inatews-<BMKG id>' (only in its InaTEWS catalogue).
         data_tests: [unique, not_null]
       - name: usgs_event_id
         data_tests: [unique]
@@ -43,6 +45,10 @@ models:
               arguments:
                 to: ref('dim_province')
                 field: province_iso
+      - name: nearest_city
+        description: >
+          The nearest seat of an Indonesian regency or city, with nearest_city_km and nearest_city_direction
+          ("43 km barat daya Ruteng"). Also set for quakes abroad and far at sea.
       - name: depth_class
         data_tests:
           - accepted_values:

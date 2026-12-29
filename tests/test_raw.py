@@ -80,18 +80,30 @@ def test_usgs_revision_is_upserted_and_older_versions_are_ignored(conn, tmp_path
     assert value(conn, sql, event["id"]) == pytest.approx(mag + 0.3)
 
 
-def test_bmkg_replay_keeps_the_latest_snapshot(conn, tmp_path):
-    # BMKG revises a magnitude between two snapshots on the same day. Replaying the landed files in
-    # sorted order (what `quake reload` does) must end with the later value, whatever the content hashes.
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_bmkg_replay_keeps_the_latest_snapshot(conn, tmp_path, newest_first):
+    # BMKG revises a magnitude between two snapshots. Whatever order the files are loaded in (`quake reload` sorts them,
+    # but it can be stopped half-way), the later snapshot's value must stay. The path in front of the date may differ.
     old, new = bmkg_doc("autogempa"), bmkg_doc("autogempa")
     new["Infogempa"]["gempa"]["Magnitude"] = "4.1"
-    raw.land(tmp_path, "bmkg", "autogempa", json.dumps(old).encode(), now=T0)
-    raw.land(tmp_path, "bmkg", "autogempa", json.dumps(new).encode(), now=T0.replace(minute=10))
-    for path in sorted(tmp_path.glob("*/*/*.json")):
+    paths = [raw.land(tmp_path / "z", "bmkg", "autogempa", json.dumps(old).encode(), now=T0),
+             raw.land(tmp_path / "a", "bmkg", "autogempa", json.dumps(new).encode(), now=T0.replace(minute=10))]
+    for path in reversed(paths) if newest_first else paths:
         raw.load_file(conn, path)
     key = old["Infogempa"]["gempa"]["DateTime"]
     sql = "select magnitude from raw.bmkg_events where feed = 'autogempa' and event_time_utc = %s"
     assert value(conn, sql, key) == 4.1
+
+
+def test_within_one_second_the_bmkg_snapshot_loaded_last_counts(conn, tmp_path):
+    # The names of two files from the same second differ only in a hash, which says nothing about their order.
+    doc = bmkg_doc("autogempa")
+    quake = doc["Infogempa"]["gempa"]
+    sql = "select magnitude from raw.bmkg_events where feed = 'autogempa' and event_time_utc = %s"
+    for magnitude in ("4.1", "4.2", "4.1"):
+        quake["Magnitude"] = magnitude
+        raw.load_file(conn, raw.land(tmp_path, "bmkg", "autogempa", json.dumps(doc).encode(), now=T0))
+        assert value(conn, sql, quake["DateTime"]) == float(magnitude)
 
 
 def test_new_bmkg_content_waits_to_be_published_since_the_first_change(conn, tmp_path):

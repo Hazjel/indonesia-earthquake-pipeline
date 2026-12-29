@@ -38,7 +38,8 @@ latest as (
 per_quake as (
     select
         event_time_utc,
-        max(felt_description)                                   as felt_description,
+        (array_agg(felt_description order by captured_at_utc desc)
+            filter (where felt_description is not null))[1]     as felt_description,    -- the newest text
         max(potential_note) filter (where feed = 'gempaterkini') as tsunami_potential,
         string_agg(feed, ',' order by feed)                     as feeds
     from snapshots

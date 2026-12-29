@@ -112,3 +112,18 @@ def test_parse_turns_malformed_features_into_value_errors():
     for feature in (no_props, absurd_time, "x"):
         with pytest.raises(ValueError):
             parse({"features": [feature]})
+
+
+@pytest.mark.parametrize(("magnitude", "place", "accepted"), [
+    (4.5, [120.1, -8.2, 10.0], True), (None, [120.1, -8.2, None], True),  # USGS leaves them empty at times
+    (float("nan"), [120.1, -8.2, 10.0], False), ("NaN", [120.1, -8.2, 10.0], False),
+    (4.5, [120.1, -8.2, float("inf")], False), (4.5, [120.1, 100.0, 10.0], False), (4.5, [999.0, -8.2, 10.0], False),
+])
+def test_parse_rejects_impossible_numbers(magnitude, place, accepted):
+    feature = json.loads((FIXTURES / "usgs_sample.json").read_text(encoding="utf-8"))["features"][0]
+    feature["properties"]["mag"], feature["geometry"]["coordinates"] = magnitude, place
+    if accepted:
+        assert parse({"features": [feature]})[0][0].magnitude == magnitude
+    else:
+        with pytest.raises(ValueError):
+            parse({"features": [feature]})

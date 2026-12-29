@@ -48,6 +48,9 @@ select
     l.country_code,
     c.country_name_id,                                          -- e.g. "Filipina", for quakes outside Indonesia
     round(distance_to_land_km::numeric, 1)                      as distance_to_land_km,
+    nearest_city,                                               -- the nearest Indonesian one, also for quakes abroad
+    round(nearest_city_km::numeric, 1)                          as nearest_city_km,
+    nearest_city_direction,                                     -- of the quake, seen from the city: "barat daya"
 
     -- true = someone reported feeling it (BMKG felt description or USGS "Did You Feel It?" responses).
     -- false only means no report reached these sources, NOT that the quake was not felt.

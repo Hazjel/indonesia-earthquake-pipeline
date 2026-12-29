@@ -167,6 +167,8 @@ where t.updated_utc < excluded.updated_utc
 returning (xmax = 0) as inserted
 """
 
+# A row is replaced only by a snapshot taken at the same time or later, as for InaTEWS. The time is in the file's path:
+# <UTC date>/<HHMMSS>_<feed>_...
 UPSERT_BMKG = """
 insert into raw.bmkg_events as t
     (feed, event_time_utc, lat, lon, depth_km, magnitude, region, felt, payload, source_file)
@@ -177,6 +179,8 @@ on conflict (feed, event_time_utc) do update set
     lat = excluded.lat, lon = excluded.lon, depth_km = excluded.depth_km,
     magnitude = excluded.magnitude, region = excluded.region, felt = excluded.felt,
     payload = excluded.payload, source_file = excluded.source_file, last_loaded_at = now()
+where substring(t.source_file from '([^/]+/[0-9]{6})_[^/]+$')
+      <= substring(excluded.source_file from '([^/]+/[0-9]{6})_[^/]+$')
 returning (xmax = 0) as inserted
 """
 
