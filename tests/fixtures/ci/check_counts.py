@@ -11,6 +11,8 @@ import sys
 
 import psycopg
 
+from quake import dashboard
+
 EXPECTED = {
     "raw": {"usgs": 8, "autogempa": 1, "gempadirasakan": 15, "gempaterkini": 17, "inatews": 8},
     # 5 USGS quakes (one of them also in BMKG) + 26 quakes only the BMKG feeds have + 2 only InaTEWS has.
@@ -19,7 +21,7 @@ EXPECTED = {
     # (one of them also in two feeds), and quakes outside the area. The quake in both sources is a renamed one: it
     # must be matched under its newest id.
     "published": {"earthquakes": 33, "in_both_sources": 1, "bmkg_only": 28, "newest_ids": 2, "inatews_twins": 1,
-                  "exact_twins": 1},
+                  "exact_twins": 1, "nearest_city": 1},
 }
 QUERIES = {
     "raw": """
@@ -45,6 +47,10 @@ QUERIES = {
         where (bmkg_event_id, inatews_event_id, event_time_utc, lat, lon, depth_km, magnitude, region_description) = (
             'bmkg-20261212T112037', 'bmg2026yhfa', '2026-12-12 11:20:40.464Z', 2.98, 126.84, 65, 5.6,
             '111 km Tenggara MELONGUANE-SULUT')
+        union all  -- the same quake: BMKG's own words above, from an older position, and ours
+        select 'nearest_city', count(*) from published.fct_earthquakes
+        where (lat, lon, nearest_city_km, nearest_city_direction, nearest_city)
+            = (2.98, 126.84, 114.1, 'selatan', 'Melonguane')
     """,
 }
 
@@ -52,6 +58,8 @@ if __name__ == "__main__":
     layer = sys.argv[1]
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         found = dict(conn.execute(QUERIES[layer]).fetchall())
+        if layer == "published":  # the dashboard's own queries: they must fit the tables dbt made
+            assert len(dashboard.load_snapshot(conn)["facts"]) == EXPECTED[layer]["earthquakes"]
     print(f"{layer}: {found}")
     if found != EXPECTED[layer]:
         sys.exit(f"expected {EXPECTED[layer]}")

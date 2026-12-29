@@ -12,7 +12,7 @@ permissions: {}
 jobs:
   status:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       # /status: dashboard/server.py. The retries outlast a restart of the dashboard. curl fails on an error
       # status (503: a part has stopped, see "parts") and when the answer breaks off; jq accepts only one JSON object
@@ -22,3 +22,26 @@ jobs:
           curl --silent --show-error --fail-with-body --max-time 30 --retry 3 --retry-delay 60 --retry-all-errors \
             --output status.json https://gempa.tail03faae.ts.net/status || { cat status.json; exit 1; }
           jq --slurp --exit-status '.[0], (length == 1 and .[0].ok == true)' status.json
+
+      # The public name has several addresses (Tailscale's relays) and a visitor gets any of them. On 2026-12-29 two of
+      # the four gave no answer while the others did, so ask each one. Only IPv4: these machines of GitHub have no IPv6.
+      - name: Ask through every public address
+        if: always()
+        run: |
+          host=gempa.tail03faae.ts.net
+          addresses=$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u)
+          test -n "$addresses"
+          silent=0
+          for address in $addresses; do
+            rm -f answer
+            if status=$(curl --silent --show-error --fail --connect-timeout 10 --max-time 20 --retry 2 --retry-delay 15 \
+                --retry-all-errors --output answer --write-out '%{http_code}' --resolve "$host:443:$address" \
+                "https://$host/_stcore/health") && [ "$status $(cat answer)" = "200 ok" ]; then
+              echo "$address answers"
+            else
+              echo "::error::$address gives no answer. On the server, this has helped before:" \
+                "docker compose --profile funnel up -d --force-recreate funnel"
+              silent=1
+            fi
+          done
+          exit $silent

@@ -59,3 +59,18 @@ jobs:
         run: |
           uv run quake transform
           uv run python tests/fixtures/ci/check_counts.py published
+
+  # What the server runs and the job above never touches: the two images, and the DAGs inside Airflow itself.
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the images
+        run: docker compose build airflow-scheduler dashboard
+
+      - name: Airflow loads the DAGs, and the image knows their commands
+        run: |
+          docker compose run --rm --no-deps airflow-scheduler \
+            python /opt/project/tests/fixtures/ci/check_dags.py
