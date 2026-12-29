@@ -19,7 +19,8 @@
 --    tests/warn_bmkg_quakes_close_together.sql reports a feed quake without a twin.
 --    A quake that BMKG withdrew from the catalogue is left out, even if a feed lists it: feeds are not corrected. So
 --    withdrawn entries are matched like all others, or a neighbour in the catalogue could take their place. If USGS has
---    the quake, its row stays. (Had BMKG only replaced the id, the new entry gets a row without the feed's text.)
+--    the quake, its row stays. Known limit: had BMKG only replaced the id, the new entry would count as a quake that only
+--    the catalogue has, so without the feed's text and only inside the project area. Not seen in the first 407 lists.
 --    InaTEWS also lists quakes far from Indonesia. Twins are matched first, on the whole catalogue (a twin just
 --    across the border still belongs to its feed quake); of the rest, only the project area is kept.
 --    Their id gets the prefix "inatews-", so it can never equal an id of the
