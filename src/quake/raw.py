@@ -61,7 +61,7 @@ create table if not exists raw.bmkg_events (
     primary key (feed, event_time_utc)
 );
 
--- BMKG's InaTEWS catalogue (quakes confirmed in the last ~7 days, small ones included). It has its own ids.
+-- BMKG's InaTEWS catalogue (the ~200 newest confirmed quakes, small ones included). It has its own ids.
 -- A row is replaced only by a snapshot taken at the same time or later (captured_at_utc, from the file name),
 -- so replaying an old file never undoes a newer revision.
 create table if not exists raw.inatews_events (
@@ -193,8 +193,8 @@ returning (xmax = 0) as inserted
 
 
 def ensure_schema(conn: psycopg.Connection) -> None:
-    # The public dashboard has its own account. It may read what is published (publish_marts()) and the checkpoints,
-    # nothing else, so a mistake or a break-in there cannot read, change or delete the rest.
+    # The public dashboard has its own account. Of our data it may read what is published (publish_marts()) and the
+    # checkpoints, nothing else, so a mistake or a break-in there cannot read, change or delete the rest.
     # Like POSTGRES_PASSWORD, DASHBOARD_PASSWORD only counts when the account is created. It is sent as a hash.
     if not conn.execute("select 1 from pg_roles where rolname = 'dashboard'").fetchone():
         password = os.environ.get("DASHBOARD_PASSWORD", "dashboard").encode()

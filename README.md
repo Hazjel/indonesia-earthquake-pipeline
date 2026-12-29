@@ -65,7 +65,7 @@ flowchart LR
 1. **Extract.** `quake bmkg|usgs|backfill|boundaries` fetches the sources sparingly (USGS requests 1 s apart, BMKG's three feeds and its InaTEWS catalogue once per 10-minute snapshot, the maps once) and validates every record with pydantic: coordinates like `8.89 LS`, UTC timestamps, no NaN. The raw response is saved unchanged to a landing zone first (`data/raw/<source>/<date>/<time>_<name>_<hash>.json`, `.xml` for InaTEWS), so any load can be replayed with `quake reload`.
 2. **Load.** Records are upserted into the `raw` schema. Loading the same file again adds no rows (it only refreshes load timestamps); a revised USGS event replaces the old version only when it is newer, and an InaTEWS quake only when its snapshot is not older. During a live fetch, a response that fails validation is quarantined as `*.json.bad` (or `*.xml.bad`) and the run is marked failed; `quake reload` reports bad files and fails without moving them.
 3. **Transform.** dbt builds `staging` → `intermediate` → `marts`. This is where BMKG snapshots are deduplicated, InaTEWS quakes are merged with the BMKG feeds, the same quake in USGS and BMKG is matched, and every quake gets a location (province on land, nearest province at sea, a neighbouring country, or open ocean) with PostGIS.
-4. **Publish and serve.** Only when every model ran and every blocking test passed (warning tests are reported, not blocking), `quake transform` copies the marts into the `published` schema in one transaction. The dashboard's numbers, maps and charts come only from `published`; its freshness status also reads the pipeline's heartbeats in `raw.ingest_state`. Its database account can read those two and nothing else.
+4. **Publish and serve.** Only when every model ran and every blocking test passed (warning tests are reported, not blocking), `quake transform` copies the marts into the `published` schema in one transaction. The dashboard's numbers, maps and charts come only from `published`; its freshness status also reads the pipeline's heartbeats in `raw.ingest_state`. Of the project's data, its database account can read only those two, and it cannot change anything.
 5. **Orchestrate.** Four Airflow DAGs call the same CLI. Airflow holds no data logic, so every step also runs by hand and is tested without Airflow.
 
 ## How to run
@@ -245,7 +245,7 @@ One row in `fct_earthquakes` is one earthquake after matching: a USGS event, a B
 | **Magnitudes are not converted to "SR" (Richter)** | Indonesian media say "SR", but modern catalogues use other scales (mb, Mw) and there is no honest conversion. The dashboard shows "Magnitudo 5,4 (BMKG)" or "(USGS, mb)". | Readers have to learn one sentence: "the news calls this SR". |
 | **One PostgreSQL advisory lock** for every pipeline step | Ingestion and dbt never overlap, whether started by Airflow or by hand. Airflow pools were tried first, but they do not cover manual runs. | The lock is cooperative: a raw SQL session can still bypass it. |
 | **Write-audit-publish** (`published` schema) | A failed test never reaches the dashboard; readers see the old set or the new set, never a mix. The dashboard reads facts, maps and build info in one transaction, in the publisher's lock order. | One copy of the marts (small here). |
-| **The public page can only read** | Its database account may read `published` and the heartbeats, its container gets neither `.env` nor a route to Airflow. A mistake or a break-in there cannot change the data. | One more password to set on a shared server (`DASHBOARD_PASSWORD`). |
+| **The public page can only read** | Of the project's data, its database account may read only `published` and the heartbeats; its container gets neither `.env` nor a route to Airflow. A mistake or a break-in there cannot change the data. | One more password to set on a shared server (`DASHBOARD_PASSWORD`). |
 | **Streamlit** instead of Metabase or Power BI | Everything is code: reviewed, tested (the numbers and wording are pure functions covered by pytest) and started by `docker compose up`. | Business users cannot build their own charts; `published` can be connected to a BI tool later. |
 
 The dashboard design process (personas, problem statement, ideas, prototype tests) is in [docs/design-thinking-dashboard.md](docs/design-thinking-dashboard.md).
@@ -263,17 +263,17 @@ The dashboard design process (personas, problem statement, ideas, prototype test
 
 BMKG keeps no history, so the landed files in `data/raw` are the one thing that cannot be downloaded again. `scripts/backup.sh` copies them from the server to another computer (daily, started there, so the server has no access to the backup). It checks every file against the hash in its name and never deletes anything from the backup.
 
-To restore, put the files back before the first start and load them once; the setup DAG does the rest:
+To restore, put the files back before the first start, then load them and rebuild the tables. The setup DAG, which starts by itself, fetches what USGS has added since:
 
 ```bash
-ssh <user@server> mkdir -p <project folder>/data
-scp -r <backup folder>/raw <user@server>:<project folder>/data/
+ssh <user@server> 'mkdir -p "<project folder>/data"'
+scp -r "<backup folder>/raw" "<user@server>:<project folder>/data/"
 # then on the server, in the project folder:
 docker compose up -d
-docker compose exec airflow-scheduler sh -c 'cd /opt/project && /opt/quake-venv/bin/python -m quake reload'
+docker compose exec airflow-scheduler sh -c 'cd /opt/project && /opt/quake-venv/bin/python -m quake reload && /opt/quake-venv/bin/python -m quake transform'
 ```
 
-Tested on 29 December 2026 with a real backup and an empty database: all 24,953 raw rows and every published earthquake came back identical to production, in about 5 minutes (1 to load, 4 for dbt).
+These two `quake` commands were tested on 29 December 2026 with a real backup and an empty database, in about 5 minutes: each of the 24,953 raw rows was identical to production, and so were the 24,474 earthquakes published until then.
 
 ## CI
 

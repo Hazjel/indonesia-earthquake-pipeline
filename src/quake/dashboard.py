@@ -261,7 +261,7 @@ def ago(ts: datetime | None, now: datetime | None = None) -> str:
 
 # How old each part may get before it counts as late or stopped. BMKG is snapshotted every 10 minutes,
 # USGS checked and the marts published every hour. The backup runs daily, but on a computer that is not always on;
-# up to 7 days nothing is at risk, because BMKG's catalogue still lists those quakes.
+# for about 5 days nothing is at risk, because BMKG's catalogue still lists those quakes.
 FRESHNESS = {
     "bmkg": (timedelta(minutes=30), timedelta(hours=2)),
     "usgs": (timedelta(hours=2), timedelta(hours=6)),

@@ -74,7 +74,8 @@ services:
       dockerfile: dashboard/Dockerfile
     image: quake-dashboard
     environment:
-      DATABASE_URL: postgresql://dashboard:${DASHBOARD_PASSWORD:-dashboard}@db:5432/${POSTGRES_DB:-quake}
+      DATABASE_URL: postgresql://dashboard@db:5432/${POSTGRES_DB:-quake}
+      PGPASSWORD: ${DASHBOARD_PASSWORD:-dashboard}   # not in the URL, where some characters have a meaning
     volumes:
       - ./dashboard:/opt/project/dashboard:ro
       - ./src:/opt/project/src:ro
