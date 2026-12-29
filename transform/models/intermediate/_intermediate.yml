@@ -1,8 +1,8 @@
 models:
   - name: int_bmkg__events
     description: >
-      One row per BMKG quake: the open-data feeds merged per origin time, plus the InaTEWS catalogue
-      (a catalogue quake that is also in the feeds is matched to it and adds only its id).
+      One row per BMKG quake: the open-data feeds merged per origin time, plus the InaTEWS catalogue. A quake in
+      both is one row with the catalogue's time, position, depth and magnitude, which BMKG keeps revising.
     columns:
       - name: bmkg_event_id
         data_tests: [unique, not_null]

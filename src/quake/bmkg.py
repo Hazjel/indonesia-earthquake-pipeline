@@ -80,6 +80,8 @@ def parse_feed(doc: dict[str, Any]) -> list[tuple[BmkgEvent, dict]]:
     except (KeyError, TypeError) as exc:  # any malformed response surfaces as ValueError
         raise ValueError("BMKG response has no Infogempa.gempa") from exc
     items = gempa if isinstance(gempa, list) else [gempa]  # autogempa returns one object, not a list
+    if not items:  # there is always a latest quake: an empty list is a fault at BMKG, not "nothing new"
+        raise ValueError("BMKG response lists no quakes")
     return [(BmkgEvent.model_validate(item), item) for item in items]
 
 

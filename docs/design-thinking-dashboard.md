@@ -219,6 +219,7 @@ Dua agen AI diminta menilai situs publik di laptop (1440×900), tablet (820×118
 | Sumbu "0,2 gempa", batang raksasa, skala "1 1 1 1" | Hanya beberapa gempa | Langkah sumbu bilangan bulat, tinggi grafik dan tabel mengikuti jumlah baris |
 | Titik bulan sebelumnya tertinggal di peta animasi | Bulan tanpa gempa di salah satu kelas kedalaman | Setiap bulan memuat semua kelas kedalaman |
 | Tidak ada nama pembuat, tautan ke kode, atau judul saat tautan dibagikan | Selalu | Nama dan tautan di kepala halaman, cara kerja di kaki halaman, judul dan gambar pratinjau tautan |
+| Magnitudo BMKG tidak ikut diperbarui: gempa 18 Des 2026 tampil 6,8, padahal katalog BMKG sudah menulis 6,3 | Gempa yang direvisi BMKG setelah pertama kali terbit | Angka mengikuti katalog BMKG, dengan keterangan bahwa angkanya bisa berbeda dari berita pertama |
 
 ![Tablet dan HP setelah perbaikan](img/dashboard-tablet-hp.png)
 

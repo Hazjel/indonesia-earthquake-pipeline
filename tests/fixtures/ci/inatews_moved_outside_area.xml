@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<Infogempa>
+ <gempa>
+  <eventid>bmg2026moved</eventid>
+  <status>confirmed</status>
+  <waktu>2026/12/16  15:20:11.300</waktu>
+  <lintang>7.70</lintang>
+  <bujur>126.95</bujur>
+  <dalam>45</dalam>
+  <mag>5.0</mag>
+  <fokal>undetermined</fokal>
+  <area>Mindanao, Philippines</area>
+ </gempa>
+</Infogempa>

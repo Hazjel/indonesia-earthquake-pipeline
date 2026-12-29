@@ -12,11 +12,12 @@ import sys
 import psycopg
 
 EXPECTED = {
-    "raw": {"usgs": 8, "autogempa": 1, "gempadirasakan": 15, "gempaterkini": 16, "inatews": 6},
+    "raw": {"usgs": 8, "autogempa": 1, "gempadirasakan": 15, "gempaterkini": 17, "inatews": 7},
     # 5 USGS quakes (one of them also in BMKG) + 27 quakes only the BMKG feeds have + 2 only InaTEWS has
-    # (2 more InaTEWS quakes are twins of feed quakes, 2 lie outside the area).
-    # raw has four rows more that must not be counted: three old ids of quakes USGS renamed or merged, and the feed
-    # quake outside the area. The quake in both sources is a renamed one: it must be matched under its newest id.
+    # (2 more InaTEWS quakes are twins of feed quakes and must carry the catalogue's magnitudes: 3.7 instead of 3.8,
+    # 5.6 instead of 5.4; the others lie outside the area).
+    # raw has rows that must not be counted: three old ids of quakes USGS renamed or merged, and the feed quakes
+    # outside the area. The quake in both sources is a renamed one: it must be matched under its newest id.
     "published": {"earthquakes": 34, "in_both_sources": 1, "bmkg_only": 29, "inatews_twins": 2, "newest_ids": 2},
 }
 QUERIES = {
@@ -38,7 +39,7 @@ QUERIES = {
         where earthquake_id = 'us7000newer' and in_bmkg or earthquake_id = 'us2000merge' and magnitude = 5.1
         union all
         select 'inatews_twins', count(*) from analytics_intermediate.int_bmkg__events
-        where feeds like '%,inatews'
+        where feeds like '%,inatews' and magnitude in (3.7, 5.6)
     """,
 }
 

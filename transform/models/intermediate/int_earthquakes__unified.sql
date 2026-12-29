@@ -1,5 +1,5 @@
 -- One row per earthquake, whichever catalogue(s) recorded it.
--- Primary values come from BMKG when BMKG has the quake (that is the number Indonesian media report),
+-- Primary values come from BMKG when BMKG has the quake (the official Indonesian source, see int_bmkg__events),
 -- otherwise from USGS. Both sources' magnitudes are kept side by side; nothing is converted.
 with usgs as (
     select * from {{ ref('stg_usgs__events') }}

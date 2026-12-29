@@ -69,7 +69,7 @@ def test_invalid_values_fail_validation(field, value):
         BmkgEvent.model_validate({**autogempa(), field: value})
 
 
-@pytest.mark.parametrize("doc", [{}, {"Infogempa": None}, [], "html"])
-def test_parse_feed_rejects_broken_envelope(doc):
+@pytest.mark.parametrize("doc", [{}, {"Infogempa": None}, [], "html", {"Infogempa": {"gempa": []}}])
+def test_parse_feed_rejects_a_broken_or_empty_envelope(doc):
     with pytest.raises(ValueError):
         parse_feed(doc)

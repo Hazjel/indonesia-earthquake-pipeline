@@ -24,10 +24,12 @@ SAMPLES = [
     ("inatews", "live30event", FIXTURES / "inatews_live30event.xml"),
     # Normal events at the sources that must not stop the build (made-up copies of sample quakes). USGS gives one
     # quake a new preferred id twice, and merges another into an event without a later update time; BMKG's M5+ feed
-    # lists a quake outside the project area (Mindanao). Files from the same second are ordered by name, and
-    # 'update' comes after 'sample', like the later response it stands for.
+    # lists a quake outside the project area (Mindanao), and one just inside it that the catalogue's newer position
+    # puts outside. Files from the same second are ordered by name, and 'update' comes after 'sample', like the
+    # later response it stands for.
     ("usgs", "update", FIXTURES / "ci" / "usgs_changed_id.json"),
     ("bmkg", "gempaterkini", FIXTURES / "ci" / "bmkg_gempaterkini_outside_area.json"),
+    ("inatews", "live30event", FIXTURES / "ci" / "inatews_moved_outside_area.xml"),
 ]
 
 if __name__ == "__main__":

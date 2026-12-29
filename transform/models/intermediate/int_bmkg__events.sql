@@ -1,18 +1,20 @@
 -- One row per BMKG quake, from two kinds of BMKG data:
 --
 -- 1. The open-data feeds (gempaterkini, gempadirasakan, autogempa). The same quake can appear in several feeds
---    with the same origin time: the most recently captured snapshot gives the numbers, and each feed adds what
---    only it has (felt description from the felt feeds, tsunami potential from gempaterkini).
+--    with the same origin time: the most recently captured snapshot counts, and each feed adds what only it has
+--    (felt description from the felt feeds, tsunami potential from gempaterkini).
 --    Known limit: the origin time is the identity. If BMKG revised a quake's time by a few seconds while an
 --    old copy is still in another feed, it would appear twice; tests/warn_bmkg_quakes_close_together.sql
 --    reports such pairs instead of guessing which ones are the same quake.
 --    The feeds also list large quakes far from Indonesia. Those more than var('bmkg_area_margin') degrees outside
---    the project area (macros/in_area.sql) are left out; raw keeps them.
+--    the project area (macros/in_area.sql) are left out, judged by the position shown (see 2); raw keeps them.
 -- 2. The InaTEWS catalogue: confirmed quakes from about M2 up, with BMKG's own id. BMKG computes its values
 --    separately, so a quake that is also in the feeds differs a little (seconds, kilometres, ~0.2 magnitude).
 --    Such twins are matched with the same rule as USGS <-> BMKG (mutual nearest within var('match_max_seconds')
---    and var('match_max_km'); on 2026-12-17 the 13 twins were within 3 s and 16 km). A twin adds nothing but
---    its id: the feed values stay, because they are what BMKG publishes and the media report.
+--    and var('match_max_km'); on 2026-12-29 the 33 twins were within 5 s and 37 km). A twin's time, position,
+--    depth and magnitude come from the catalogue, because those are BMKG's newer numbers: in 12 days of snapshots
+--    it revised them until about 10 hours after a quake, while no feed ever changed a number it had published. So they
+--    can differ from the first number, the one in the news (quake of 18 Dec 2026: 6.8 in the feeds, later 6.3).
 --    InaTEWS also lists quakes far from Indonesia. Twins are matched first, on the whole catalogue (a twin just
 --    across the border still belongs to its feed quake); of the rest, only the project area is kept.
 --    Their id gets the prefix "inatews-", so it can never equal an id of the
@@ -51,7 +53,6 @@ open_feeds as (
         p.feeds
     from latest as l
     join per_quake as p using (event_time_utc)
-    where {{ in_area('l.lat', 'l.lon', margin=var('bmkg_area_margin')) }}
 ),
 
 inatews as (
@@ -82,22 +83,29 @@ twins as (
         from twin_candidates
     ) as ranked
     where rank_for_feed = 1 and rank_for_inatews = 1
+),
+
+feed_quakes as (
+    select
+        o.bmkg_event_id,                                        -- stays the feed's origin time, whatever the twin says
+        i.inatews_event_id,
+        coalesce(i.event_time_utc, o.event_time_utc)            as event_time_utc,
+        coalesce(i.lat, o.lat)                                  as lat,
+        coalesce(i.lon, o.lon)                                  as lon,
+        coalesce(i.depth_km, o.depth_km)                        as depth_km,
+        coalesce(i.magnitude, o.magnitude)                      as magnitude,
+        o.region_description,
+        o.felt_description,
+        o.tsunami_potential,
+        o.feeds || case when i.inatews_event_id is not null then ',inatews' else '' end as feeds
+    from open_feeds as o
+    left join twins as t using (bmkg_event_id)
+    left join inatews as i using (inatews_event_id)
 )
 
-select
-    o.bmkg_event_id,
-    t.inatews_event_id,
-    o.event_time_utc,
-    o.lat,
-    o.lon,
-    o.depth_km,
-    o.magnitude,
-    o.region_description,
-    o.felt_description,
-    o.tsunami_potential,
-    o.feeds || case when t.inatews_event_id is not null then ',inatews' else '' end as feeds
-from open_feeds as o
-left join twins as t using (bmkg_event_id)
+select *
+from feed_quakes
+where {{ in_area('lat', 'lon', margin=var('bmkg_area_margin')) }}
 
 union all
 
