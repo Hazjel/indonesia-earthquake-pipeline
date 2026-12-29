@@ -6,7 +6,7 @@
     usgs --full   same, over the whole history since 2016 (weekly), with its own checkpoint
     backfill  USGS history in yearly windows (default 2016-01-01 .. now)
     boundaries    province polygons and neighbouring countries (reference maps, run once)
-    reload    replay every file in data/raw into the raw tables
+    reload    replay every file in data/raw into the raw tables; run transform after it
     transform     dbt build (add --full-refresh to recompute everything); the only way to run dbt.
                   When every test passes, the marts are published for the dashboard.
 
