@@ -29,6 +29,11 @@ BAR_COLOUR = "#257de0"
 SEQUENTIAL = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
 INK, INK_2, GRID, BORDER = "#16202e", "#5b6676", "#e7ebf0", "#dde3eb"
 FONT = "'Plus Jakarta Sans', sans-serif"  # loaded by the theme (.streamlit/config.toml)
+REPO = "https://github.com/Hazjel/indonesia-earthquake-pipeline"
+NO_MATCH = "Tidak ada gempa yang cocok dengan filter."
+# Plotly fits a map to points, not to provinces. 2.4 shows all of Indonesia on the narrowest map a tablet or laptop
+# gets (about 355 px, see style.css); a phone, known by its browser's name, needs a wider view.
+PROVINCE_ZOOM = 2.1 if "Mobi" in st.context.headers.get("User-Agent", "") else 2.4
 
 st.set_page_config(page_title="Gempa Indonesia", page_icon="🌏", layout="wide")
 st.html(f"<style>{(Path(__file__).parent / 'style.css').read_text(encoding='utf-8')}</style>")
@@ -58,23 +63,45 @@ def health():
 
 
 def show(fig):
-    """Every chart: Indonesian number format (5,4 and 5.000) and no Plotly logo."""
+    """Every chart: Indonesian number format (5,4 and 5.000), our template instead of Streamlit's, and Plotly's
+    buttons (zoom, reset) only on maps: on a touch screen they always show and would cover the bars."""
     fig.update_layout(separators=",.")
-    st.plotly_chart(fig, width="stretch", theme=None, config={"displaylogo": False})  # our template, not Streamlit's
+    st.plotly_chart(fig, width="stretch", theme=None,
+                    config={"displaylogo": False, "displayModeBar": "hover" if fig.layout.map.style else False})
+
+
+def whole_steps(largest):
+    """Tick step for a count axis: 1 for small counts, so it never reads '0,5 gempa' (None: Plotly decides)."""
+    return 1 if largest <= 5 else None
+
+
+def fit_to(fig, points):
+    """Without a centre and zoom, Plotly shows all points of a map at any screen width. Two invisible corners add
+    a margin, so a single quake is not zoomed in to a blank patch of sea."""
+    lat, lon = ([points[c].min() - 1.5, points[c].max() + 1.5] for c in ("lat", "lon"))
+    fig.add_scattermap(lat=lat, lon=lon, marker_opacity=0, hoverinfo="skip")
+    fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), showlegend=False)
 
 
 def page_header():
-    st.html("<p class='qk-overline'>Data gempa · USGS dan BMKG</p>"
+    st.html("<header class='qk-header'><div><p class='qk-overline'>Data gempa · USGS dan BMKG</p>"
             "<h1 class='qk-title'>Gempa di sekitar Indonesia</h1>"
-            "<p class='qk-sub'>Sejak 2016 · diperbarui otomatis setiap jam · waktu dalam WIB</p>")
+            "<p class='qk-sub'>Sejak 2016 · diperbarui otomatis setiap jam · waktu dalam WIB</p></div>"
+            f"<p class='qk-by'>Dibuat oleh Jian Hazel Sitorus<br><a href='{REPO}' target='_blank' rel='noopener'>"
+            "Kode dan cara kerjanya di GitHub</a></p></header>")
+
+
+def card(title: str, value: str, note: str, hover: str = ""):
+    """A card like st.metric, with a line of explanation under the value (value: trusted HTML)."""
+    st.html(f"<div class='qk-card' title='{html.escape(hover)}'><div class='qk-label'>{html.escape(title)}</div>"
+            f"<div class='qk-value'>{value}</div><div class='qk-note'>{html.escape(note)}</div></div>")
 
 
 def status_tile(title: str, state: str | None, note: str, hover: str = ""):
-    """A card like st.metric, with a coloured dot next to the status word (never colour alone)."""
+    """A card with a coloured dot next to the status word (never colour alone)."""
     colour, word = d.STATUS[state] if state else ("#a3a3a3", "Tidak diketahui")
-    st.html(f"<div class='qk-card' title='{html.escape(hover)}'><div class='qk-label'>{html.escape(title)}</div>"
-            f"<div class='qk-status'><span class='qk-dot' style='background:{colour}'></span>{word}</div>"
-            f"<div class='qk-note'>{html.escape(note)}</div></div>")
+    card(title, f"<span class='qk-status'><span class='qk-dot' style='background:{colour}'></span>{word}</span>",
+         note, hover)
 
 
 def wait_and_retry(message: str):
@@ -157,18 +184,16 @@ def freshness_card():
 # ------------------------------------------------------------------ top layer
 page_header()
 
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Jumlah gempa", d.fmt_int(k["total"]), border=True, chart_data=monthly["count"].tolist(),
-          chart_type="bar", help="Grafik kecil: jumlah gempa per bulan. Grafik lengkapnya ada di bawah.")
-c2.metric("Magnitudo 5 ke atas", d.fmt_int(k["m5_plus"]), border=True,
-          help="Magnitudo 5 ke atas biasanya dirasakan luas dan bisa merusak bangunan di dekat pusat gempa.")
-if k["biggest"] is not None:
-    b = k["biggest"]
-    c3.metric("Magnitudo terbesar", d.fmt_mag(b["magnitude"]), border=True,
-              help="Di berita, angka magnitudo ini biasa disebut 'SR'.")
-    prefix = f"{k['biggest_ties']} gempa dengan magnitudo ini; terbaru: " if k["biggest_ties"] > 1 else ""
-    c3.caption(f"{prefix}{d.location_label(b)}, {d.wib_time(b['event_time_utc'])}")
-with c4:
+# Two pairs of cards: four in a row on a laptop, two rows of two on a tablet or phone (never three and one).
+pairs = st.grid(2, min_column_width=380, key="kpi")
+left, right = (pairs.grid(2, min_column_width=150, height="stretch") for _ in range(2))
+left.metric("Jumlah gempa", d.fmt_int(k["total"]), border=True, height="stretch",
+            chart_data=monthly["count"].tolist() if k["total"] else None, chart_type="bar",
+            help="Grafik kecil: jumlah gempa per bulan. Grafik lengkapnya ada di bawah.")
+with left:
+    card("Magnitudo 5 ke atas", d.fmt_int(k["m5_plus"]), "Biasanya dirasakan luas dan bisa merusak bangunan.")
+with right:
+    card("Magnitudo terbesar", d.fmt_mag(k["biggest"]["magnitude"] if k["total"] else None), d.biggest_note(k))
     freshness_card()
 
 # Latest quakes first: on a phone the columns stack, and someone who just felt a quake wants that list
@@ -180,7 +205,7 @@ map_card = map_col.container(key="card-map")
 with map_card:
     st.subheader("Di mana gempa terjadi?")
     if df.empty:
-        st.info("Tidak ada gempa yang cocok dengan filter.")
+        st.info(NO_MATCH)
     else:
         points = df.assign(
             ukuran=((df["magnitude"] - 2).clip(lower=0.5) ** 2).fillna(0.25),
@@ -194,12 +219,12 @@ with map_card:
             points, lat="lat", lon="lon", color="depth_class", size="ukuran",
             category_orders={"depth_class": d.DEPTH_ORDER}, color_discrete_map=DEPTH_COLOURS,
             custom_data=["waktu", "magnitudo", "lokasi", "kedalaman"], size_max=11,
-            map_style="carto-positron", center={"lat": -2.5, "lon": 118}, zoom=3.0, opacity=0.6, height=395,
+            map_style="carto-positron", opacity=0.6, height=395,
         )
         fig.update_traces(hovertemplate="<b>%{customdata[1]}</b><br>%{customdata[2]}<br>"
                                         "%{customdata[0]}<br>Kedalaman %{customdata[3]}<extra></extra>")
+        fit_to(fig, df)
         # Legend as HTML above the map: it wraps on a phone instead of covering the map.
-        fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), showlegend=False)
         present = [c for c in d.DEPTH_ORDER if c in set(points["depth_class"])]
         st.html("<div class='qk-legend'><span class='qk-legend-title'>Kedalaman</span>" + "".join(
             f"<span><i style='background:{DEPTH_COLOURS[c]}'></i>{html.escape(DEPTH_NAMES[c])}</span>"
@@ -220,7 +245,7 @@ with recent_card:
             f"<span class='qk-mag-cap'>magnitudo</span></div>"
             f"<div><div class='qk-place'>{html.escape(d.location_label(q))}</div>"
             f"<div class='qk-meta'>{html.escape(' · '.join(meta))}</div></div></div>")
-    st.html("".join(rows) if rows else "<p class='qk-note'>Tidak ada gempa yang cocok dengan filter.</p>")
+    st.html("".join(rows) if rows else f"<p class='qk-note'>{NO_MATCH}</p>")
     st.caption("Di berita, angka magnitudo biasa disebut 'SR'.")
 
 # ------------------------------------------------------------------ detail tabs
@@ -229,17 +254,21 @@ tab_trend, tab_prov, tab_src, tab_list, tab_health = st.container(key="card-deta
     ["Tren", "Per provinsi", "BMKG vs USGS", "Daftar gempa", "Kesehatan data"])
 
 with tab_trend:
-    st.markdown("**Jumlah gempa per bulan** (sesuai filter di samping)")
-    if not monthly.empty:
+    st.markdown("**Jumlah gempa per bulan** (sesuai filter)")
+    if df.empty:
+        st.info(NO_MATCH)
+    else:
         bars = px.bar(monthly, x="month", y="count", custom_data=["label"], height=300)
         bars.update_traces(marker_color=BAR_COLOUR, hovertemplate="%{customdata[0]}: %{y} gempa<extra></extra>")
-        bars.update_layout(**AXES, bargap=0.15, xaxis=dict(title=None, showgrid=False, color=INK_2),
-                           yaxis=dict(title="Gempa per bulan", gridcolor=GRID, color=INK_2, rangemode="tozero"))
+        bars.update_layout(**AXES, bargap=0.15,
+                           xaxis=dict(title=None, showgrid=False, color=INK_2, ticklabelstandoff=6),
+                           yaxis=dict(title="Gempa per bulan", gridcolor=GRID, color=INK_2, rangemode="tozero",
+                                      dtick=whole_steps(monthly["count"].max())))
         show(bars)
-    st.caption("Lonjakan biasanya berasal dari rentetan gempa susulan setelah satu gempa besar, "
-               "misalnya Lombok (Agustus 2018) dan Palu (September 2018). Sejak Desember 2026 batangnya lebih "
-               "tinggi karena katalog InaTEWS BMKG ikut mencatat gempa kecil; untuk membandingkan dengan "
-               "tahun-tahun sebelumnya, pilih magnitudo minimum 4,0.")
+        st.caption("Lonjakan biasanya berasal dari rentetan gempa susulan setelah satu gempa besar, "
+                   "misalnya Lombok (Agustus 2018) dan Palu (September 2018). Sejak Desember 2026 batangnya lebih "
+                   "tinggi karena katalog InaTEWS BMKG ikut mencatat gempa kecil; untuk membandingkan dengan "
+                   "tahun-tahun sebelumnya, pilih magnitudo minimum 4,0.")
     # Optional animation (design doc idea 10): only built when asked for, never plays by itself.
     # Plotly only adds play controls with two or more frames, so one month (or none) gets no animation.
     enough = pd.to_datetime(df["event_date_wib"]).dt.to_period("M").nunique() >= 2
@@ -252,13 +281,16 @@ with tab_trend:
             depth_class=df["depth_class"].fillna("tidak diketahui"),
         ).sort_values("event_time_utc")
         frames["label"] = frames["bulan"].map(lambda m: f"{d.MONTHS[int(m[5:]) - 1]} {m[:4]}")
+        # An empty row per month and depth class: a class missing from a month would keep last month's dots.
+        every = pd.MultiIndex.from_product([frames["label"].unique(), d.DEPTH_ORDER], names=["label", "depth_class"])
+        frames = pd.concat([frames, every.to_frame(index=False).assign(ukuran=0.25)])
         anim = px.scatter_map(
             frames, lat="lat", lon="lon", color="depth_class", size="ukuran", size_max=11, animation_frame="label",
             category_orders={"depth_class": d.DEPTH_ORDER}, color_discrete_map=DEPTH_COLOURS, hover_data={
                 "ukuran": False, "lat": False, "lon": False, "label": False, "depth_class": False},
-            map_style="carto-positron", center={"lat": -2.5, "lon": 118}, zoom=3.0, opacity=0.75, height=460,
+            map_style="carto-positron", opacity=0.75, height=460,
         )
-        anim.update_layout(margin=dict(l=0, r=0, t=0, b=0), showlegend=False)
+        fit_to(anim, df)
         anim.layout.updatemenus[0].buttons[0].args[1]["frame"]["duration"] = 300  # ms per month
         anim.layout.sliders[0].currentvalue.prefix = ""
         show(anim)
@@ -268,30 +300,36 @@ with tab_prov:
     counts = d.province_counts(df)
     st.markdown("**Provinsi mana yang paling sering mengalami gempa?** "
                 "Termasuk gempa di laut yang provinsi terdekatnya adalah provinsi itu.")
-    map_col2, rank_col = st.columns([3, 2])
-    with map_col2:
-        choro = px.choropleth_map(
-            counts, geojson=snap["provinces"], locations="province_iso", featureidkey="properties.iso", color="gempa",
-            hover_name="province_name", color_continuous_scale=SEQUENTIAL, map_style="carto-positron",
-            center={"lat": -2.5, "lon": 118}, zoom=3.0, opacity=0.85, height=420,
-        )
-        choro.update_traces(hovertemplate="<b>%{hovertext}</b><br>%{z:,} gempa<extra></extra>",
-                            marker_line_color="white", marker_line_width=0.5)
-        choro.update_layout(margin=dict(l=0, r=0, t=0, b=0),
-                            coloraxis_colorbar=dict(title="Gempa", thickness=10, len=0.6, tickformat=",d"))
-        show(choro)
-    with rank_col:
-        top = counts.head(10).iloc[::-1]
-        rank = px.bar(top, x="gempa", y="province_name", orientation="h", height=420, text="gempa")
-        rank.update_traces(marker_color=BAR_COLOUR, textposition="outside", cliponaxis=False,
-                           texttemplate="%{x:,}", hovertemplate="%{y}: %{x:,} gempa<extra></extra>")
-        rank.update_layout(**AXES, xaxis=dict(visible=False, range=[0, top["gempa"].max() * 1.18]),
-                           yaxis=dict(title=None, color=INK))
-        show(rank)
-    st.markdown("**Per provinsi per tahun**")
-    st.dataframe(d.province_by_year(df).style.format(thousands="."), width="stretch", height=320)
-    st.caption("Peta memakai 34 provinsi (batas 2017). Sejak 2022 Indonesia punya 38 provinsi; gempa di empat "
-               "provinsi baru Papua masih tercatat sebagai Papua atau Papua Barat.")
+    if counts.empty:
+        st.info(NO_MATCH if df.empty else "Semua gempa dalam filter ini terjadi di luar provinsi Indonesia.")
+    else:
+        map_col2, rank_col = st.columns([3, 2])
+        most = counts["gempa"].max()
+        with map_col2:
+            choro = px.choropleth_map(
+                counts, geojson=snap["provinces"], locations="province_iso", featureidkey="properties.iso",
+                color="gempa", hover_name="province_name", color_continuous_scale=SEQUENTIAL, range_color=[0, most],
+                map_style="carto-positron", center={"lat": -2.5, "lon": 118}, zoom=PROVINCE_ZOOM, opacity=0.85,
+                height=420,
+            )
+            choro.update_traces(hovertemplate="<b>%{hovertext}</b><br>%{z:,} gempa<extra></extra>",
+                                marker_line_color="white", marker_line_width=0.5)
+            choro.update_layout(margin=dict(l=0, r=0, t=0, b=0), coloraxis_colorbar=dict(
+                title="Gempa", orientation="h", y=0, yanchor="top", thickness=10, len=0.9, tickformat=",d",
+                dtick=whole_steps(most)))
+            show(choro)
+        with rank_col:
+            top = counts.head(10).iloc[::-1]
+            rank = px.bar(top, x="gempa", y="province_name", orientation="h", height=42 * len(top) + 10, text="gempa")
+            rank.update_traces(marker_color=BAR_COLOUR, textposition="outside", cliponaxis=False,
+                               texttemplate="%{x:,}", hovertemplate="%{y}: %{x:,} gempa<extra></extra>")
+            rank.update_layout(**AXES, xaxis=dict(visible=False, range=[0, most * 1.28]),
+                               yaxis=dict(title=None, color=INK))
+            show(rank)
+        st.markdown("**Per provinsi per tahun**")
+        st.dataframe(d.province_by_year(df).style.format(thousands="."), width="stretch")
+        st.caption("Peta memakai 34 provinsi (batas 2017). Sejak 2022 Indonesia punya 38 provinsi; gempa di empat "
+                   "provinsi baru Papua masih tercatat sebagai Papua atau Papua Barat.")
 
 with tab_src:
     cmp = d.source_comparison(df)
@@ -322,8 +360,12 @@ with tab_src:
         st.info("Belum ada gempa yang tercatat di kedua sumber dalam filter ini.")
 
 with tab_list:
-    st.markdown("**50 gempa terakhir** (sesuai filter). Di berita, angka magnitudo biasa disebut 'SR'.")
-    st.dataframe(d.latest_table(df), width="stretch", hide_index=True, height=520)
+    if df.empty:
+        st.info(NO_MATCH)
+    else:
+        table = d.latest_table(df)
+        st.markdown(f"**{len(table)} gempa terakhir** (sesuai filter). Di berita, angka magnitudo biasa disebut 'SR'.")
+        st.dataframe(table, width="stretch", hide_index=True)
 
 
 @st.fragment(run_every="60s")
@@ -362,6 +404,9 @@ with tab_health:
     )
 
 st.divider()
+st.caption(
+    "Cara kerjanya: Airflow mengambil data BMKG setiap 10 menit dan USGS setiap jam ke PostgreSQL/PostGIS, lalu dbt "
+    f"menggabungkan dan mengujinya sebelum tampil di sini. [Kode lengkapnya di GitHub]({REPO}).")
 st.caption(
     "Data: USGS Earthquake Hazards Program (FDSN) dan BMKG (Data Terbuka BMKG dan katalog InaTEWS). "
     "Peta: geoBoundaries (© kontributor OpenStreetMap, ODbL), Natural Earth, latar peta © CARTO. "

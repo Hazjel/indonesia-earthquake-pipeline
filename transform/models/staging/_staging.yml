@@ -1,6 +1,8 @@
 models:
   - name: stg_usgs__events
-    description: One row per USGS event, renamed and typed, with a few fields from the original payload.
+    description: >
+      One row per USGS event, renamed and typed, with a few fields from the original payload. A quake that got a
+      new USGS id is kept under the new id only.
     columns:
       - name: usgs_event_id
         data_tests: [unique, not_null]

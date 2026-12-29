@@ -6,14 +6,16 @@
 --    Known limit: the origin time is the identity. If BMKG revised a quake's time by a few seconds while an
 --    old copy is still in another feed, it would appear twice; tests/warn_bmkg_quakes_close_together.sql
 --    reports such pairs instead of guessing which ones are the same quake.
+--    The feeds also list large quakes far from Indonesia. Those more than var('bmkg_area_margin') degrees outside
+--    the project area (macros/in_area.sql) are left out; raw keeps them.
 -- 2. The InaTEWS catalogue: confirmed quakes from about M2 up, with BMKG's own id. BMKG computes its values
 --    separately, so a quake that is also in the feeds differs a little (seconds, kilometres, ~0.2 magnitude).
 --    Such twins are matched with the same rule as USGS <-> BMKG (mutual nearest within var('match_max_seconds')
 --    and var('match_max_km'); on 2026-12-17 the 13 twins were within 3 s and 16 km). A twin adds nothing but
 --    its id: the feed values stay, because they are what BMKG publishes and the media report.
 --    InaTEWS also lists quakes far from Indonesia. Twins are matched first, on the whole catalogue (a twin just
---    across the border still belongs to its feed quake); of the rest, only the area of the USGS query is kept
---    (AREA in src/quake/usgs.py). Their id gets the prefix "inatews-", so it can never equal an id of the
+--    across the border still belongs to its feed quake); of the rest, only the project area is kept.
+--    Their id gets the prefix "inatews-", so it can never equal an id of the
 --    open feeds ("bmkg-..."), whatever format BMKG uses, nor a USGS id (those look like "us7000abcd").
 with snapshots as (
     select * from {{ ref('stg_bmkg__events') }}
@@ -49,6 +51,7 @@ open_feeds as (
         p.feeds
     from latest as l
     join per_quake as p using (event_time_utc)
+    where {{ in_area('l.lat', 'l.lon', margin=var('bmkg_area_margin')) }}
 ),
 
 inatews as (
@@ -112,4 +115,4 @@ select
     'inatews'                           as feeds
 from inatews as i
 where not exists (select 1 from twins as t where t.inatews_event_id = i.inatews_event_id)
-  and i.lat between -11 and 6.5 and i.lon between 94 and 141.5
+  and {{ in_area('i.lat', 'i.lon') }}

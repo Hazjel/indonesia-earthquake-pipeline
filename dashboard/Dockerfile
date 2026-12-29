@@ -9,6 +9,15 @@ RUN cd /tmp/quake \
  && UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-default-groups --group dashboard --no-install-project \
  && rm -rf /tmp/quake /root/.cache
 
+# Title and link preview (WhatsApp, LinkedIn): these read only Streamlit's static page, which says "Streamlit".
+# The build fails here if a new Streamlit version changes that line.
+COPY dashboard/head.html /tmp/head.html
+RUN page=/opt/venv/lib/python3.12/site-packages/streamlit/static/index.html \
+ && grep -q '<title>Streamlit</title>' "$page" \
+ && sed -i -e 's/<html lang="en">/<html lang="id">/' \
+           -e '/<title>Streamlit<\/title>/{' -e 'r /tmp/head.html' -e 'd' -e '}' "$page" \
+ && rm /tmp/head.html
+
 ENV PATH="/opt/venv/bin:$PATH" PYTHONPATH=/opt/project/src HOME=/tmp
 WORKDIR /opt/project
 USER nobody

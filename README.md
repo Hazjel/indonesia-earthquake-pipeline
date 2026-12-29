@@ -13,8 +13,8 @@ An end-to-end ELT pipeline that collects earthquake data around Indonesia from t
 | | |
 |---|---|
 | Earthquakes in the warehouse | 24,057 (January 2016 to December 2026) |
-| dbt | 13 models, 2 seeds, 74 data tests (71 blocking, 3 warnings) |
-| pytest | 123 tests (parsers, idempotency, backfill limits, checkpoints, locking, dashboard logic) |
+| dbt | 13 models, 2 seeds, 75 data tests (71 blocking, 4 warnings) |
+| pytest | 127 tests (parsers, idempotency, backfill limits, checkpoints, locking, dashboard logic and page) |
 | Schedules | BMKG every 10 min, USGS hourly, full USGS revision check weekly |
 
 *Numbers from a build on 17 December 2026.*
@@ -250,14 +250,15 @@ The dashboard design process (personas, problem statement, ideas, prototype test
 
 ## Data quality and observability
 
-- **dbt tests on every build:** uniqueness, not-null, relationships, accepted values, plus project rules: every BMKG, InaTEWS and USGS quake appears exactly once after merging, every fact row comes from a source, matches respect the time and distance limits, all 34 provinces exist, every quake has a location computed with the current maps and rules.
-- **Warning tests** flag cases that need a human (BMKG feeds that disagree, BMKG quakes close together, unmatched BMKG quakes with a USGS candidate). They are reported, not blocking.
+- **dbt tests on every build:** uniqueness, not-null, relationships, accepted values, plus project rules: every BMKG, InaTEWS and USGS quake in the project area appears exactly once after merging, every fact row comes from a source, matches respect the time and distance limits, all 34 provinces exist, every quake has a location computed with the current maps and rules.
+- **Known source quirks are handled, so they do not stop the next publish:** USGS sometimes gives a quake a new id (staging keeps only the row updated last; a blocking test checks from the raw rows that no quake is lost or doubled), and BMKG's feeds also list quakes far outside Indonesia (left out by one rule, `transform/macros/in_area.sql`, that the models and the tests share). Both cases are in the CI sample data.
+- **Warning tests** flag cases that need a human (BMKG feeds that disagree, BMKG quakes close together, unmatched BMKG quakes with a USGS candidate, a USGS event split in two). They are reported, not blocking.
 - **Failures are visible:** every command exits non-zero on failure and Airflow retries, times out and marks the run red. Exit code 99 means "not ready yet" and shows as skipped.
 - **Freshness on the dashboard:** BMKG (worst of its three feeds and the InaTEWS catalogue), USGS and the last publication each show green, yellow or red based on their schedules, re-checked every minute.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push: `ruff check`, `pytest` against a PostGIS service, loading the sample data twice and checking the exact row counts per source and BMKG feed (InaTEWS included) both times (so a second load adds nothing and a load that loaded nothing fails), and a full `dbt build` on sample data followed by a check of the published earthquakes (`tests/fixtures/`, including simplified real maps). CI never calls USGS or BMKG.
+`.github/workflows/ci.yml` runs on every push: `ruff check`, `pytest` against a PostGIS service (the dashboard page is run too, with Streamlit's AppTest), loading the sample data twice and checking the exact row counts per source and BMKG feed (InaTEWS included) both times (so a second load adds nothing and a load that loaded nothing fails), and a full `dbt build` on sample data followed by a check of the published earthquakes (`tests/fixtures/`, including simplified real maps). CI never calls USGS or BMKG.
 
 ## Limitations
 

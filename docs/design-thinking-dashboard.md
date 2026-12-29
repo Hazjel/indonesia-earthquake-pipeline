@@ -204,3 +204,20 @@ Prototipe masih terlihat seperti tema bawaan Streamlit (font Source Sans, slider
 | Legenda peta | di atas peta, menutupi peta di HP | HTML di atas peta, membungkus di layar sempit |
 
 Dicek ulang di 1440×900 (peta terlihat tanpa scroll) dan 390 px (daftar gempa terbaru tetap sebelum peta). Angka tetap sama dengan SQL (AppTest: 23.917 / 2.453 / 7,8), dan 100 tes pytest lolos.
+
+#### Penilaian situs publik dan perbaikannya (24–29 Des 2026)
+
+Dua agen AI diminta menilai situs publik di laptop (1440×900), tablet (820×1180), dan HP (390×844), termasuk filter yang hasilnya sedikit atau kosong. Uji sebelumnya tidak mencakup tablet dan filter seperti itu, jadi masalah berikut terlewat:
+
+| Masalah | Kapan terjadi | Perbaikan |
+|---|---|---|
+| Angka utama terpotong menjadi "2…" | Tablet dengan panel filter terbuka | Kartu empat sejajar atau dua-dua, tidak pernah lebih sempit; daftar, peta, dan peringkat bertumpuk kalau kolomnya terlalu sempit |
+| Sumatera dan Papua di luar peta; dengan filter, peta tampak kosong padahal ada gempa | HP dan tablet kecil, karena pusat dan zoom peta tetap | Peta titik menyesuaikan diri dengan gempa yang tampil; peta provinsi memakai zoom yang cukup jauh untuk tablet kecil, dan lebih jauh lagi di HP |
+| Daftar gempa terbaru baru terlihat setelah menggulir | HP | Kartu dua-dua dan lebih ringkas, jadi daftar sudah mulai di layar pertama |
+| Isi halaman lewat di bawah tombol filter yang tanpa tulisan | HP saat digulir | Bilah padat dengan tombol "Filter" |
+| Peta polos, sumbu kosong, dan tabel bertuliskan "empty" | Tidak ada hasil, atau wilayah "Di luar provinsi Indonesia" | Pesan yang menyebut alasannya di setiap tab |
+| Sumbu "0,2 gempa", batang raksasa, skala "1 1 1 1" | Hanya beberapa gempa | Langkah sumbu bilangan bulat, tinggi grafik dan tabel mengikuti jumlah baris |
+| Titik bulan sebelumnya tertinggal di peta animasi | Bulan tanpa gempa di salah satu kelas kedalaman | Setiap bulan memuat semua kelas kedalaman |
+| Tidak ada nama pembuat, tautan ke kode, atau judul saat tautan dibagikan | Selalu | Nama dan tautan di kepala halaman, cara kerja di kaki halaman, judul dan gambar pratinjau tautan |
+
+Dicek ulang di ketiga ukuran layar. Empat tes di `tests/test_dashboard_page.py` menjalankan halaman ini dengan Streamlit AppTest di CI: angka dan nama pembuat, filter tanpa hasil, wilayah di luar provinsi, dan animasi.

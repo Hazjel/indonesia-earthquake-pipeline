@@ -15,6 +15,7 @@ vars:
   match_max_seconds: 60        # USGS and BMKG record the same quake: origin times this close...
   match_max_km: 100            # ...and epicentres this close (observed: <= 6 s and <= 39 km)
   offshore_max_km: 370         # a sea quake gets the nearest province within 200 nautical miles
+  bmkg_area_margin: 1          # BMKG's feeds: keep quakes up to this many degrees outside the USGS query box
 
 # Schemas are created as <target schema>_<folder>, e.g. analytics_staging, analytics_marts.
 models:

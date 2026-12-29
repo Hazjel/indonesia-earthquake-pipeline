@@ -180,11 +180,11 @@ def latest_table(df: pd.DataFrame, n: int = 50) -> pd.DataFrame:
     """The n most recent quakes, as a table with Indonesian headings."""
     rows = latest(df, n)
     return pd.DataFrame({
-        "Waktu (WIB)": rows["event_time_utc"].map(wib_time),
+        "Waktu (WIB)": rows["event_time_utc"].map(lambda t: wib_time(t).removesuffix(" WIB")),
         "Magnitudo": rows["magnitude"].map(fmt_mag),
+        "Lokasi": rows.apply(location_label, axis=1),
         "Sumber": rows.apply(lambda r: "BMKG" if r["primary_source"] == "BMKG" else f"USGS ({r['magnitude_type']})",
                              axis=1),
-        "Lokasi": rows.apply(location_label, axis=1),
         "Kedalaman": rows["depth_km"].map(fmt_depth),
         "Dirasakan": rows.apply(felt_text, axis=1),
         "Potensi tsunami (BMKG)": rows["tsunami_potential"].fillna("–"),
@@ -229,6 +229,16 @@ def location_label(row) -> str:
     if kind == "foreign":
         return row["country_name_id"] or "Luar negeri"
     return "Laut lepas"
+
+
+def biggest_note(k: dict) -> str:
+    """Under the highest magnitude (k: kpis()): '3 gempa, terbaru: Maluku, 15 Agu 2026'; nothing if unknown."""
+    quake, ties = k["biggest"], k["biggest_ties"]
+    if not ties:  # no quakes, or none with a known magnitude
+        return ""
+    day = quake["event_date_wib"]
+    where = f"{location_label(quake)}, {day.day} {MONTHS[day.month - 1]} {day.year}"
+    return where if ties == 1 else f"{ties} gempa, terbaru: {where}"
 
 
 def wib_time(ts: pd.Timestamp | datetime) -> str:

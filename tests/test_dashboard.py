@@ -78,7 +78,11 @@ def test_biggest_quake_is_the_most_recent_of_the_ties():
     assert k["total"] == 5 and k["m5_plus"] == 3 and k["felt"] == 3
     assert k["biggest"]["earthquake_id"] == "b"  # 7,5 in 2018 beats the 7,5 from 2016
     assert k["biggest_ties"] == 2
+    assert d.biggest_note(k) == "2 gempa, terbaru: Sulawesi Tengah, 28 Sep 2018"
+    assert d.biggest_note(d.kpis(quakes().query("magnitude < 7"))) == "Nusa Tenggara Barat, 5 Agu 2018"
     assert d.kpis(quakes().iloc[0:0])["biggest"] is None
+    for nothing_known in (quakes().iloc[0:0], quakes().assign(magnitude=float("nan"))):
+        assert d.biggest_note(d.kpis(nothing_known)) == ""
 
 
 def test_monthly_counts_show_empty_months_as_zero():

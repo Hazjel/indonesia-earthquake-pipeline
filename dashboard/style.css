@@ -16,25 +16,50 @@
 [data-testid="stDecoration"] { display: none; }
 [data-testid="stSidebar"] { border-right: 1px solid var(--qk-border); }
 
+/* Filters hidden (always on a phone): a solid bar with a labelled button, so the page never slides under it. */
+[data-testid="stApp"]:has([data-testid="stExpandSidebarButton"]) [data-testid="stHeader"] {
+  background: #f5f7fa; border-bottom: 1px solid var(--qk-border); }
+[data-testid="stApp"]:has([data-testid="stExpandSidebarButton"]) [data-testid="stMainBlockContainer"] { padding-top: 4.5rem; }
+[data-testid="stExpandSidebarButton"] { width: auto; height: 2.25rem; padding: 0 0.8rem 0 0.4rem; gap: 0.2rem;
+  background: #fff; border: 1px solid var(--qk-border); color: var(--qk-ink); }
+[data-testid="stExpandSidebarButton"]::after { content: "Filter"; font-size: 0.9rem; font-weight: 600; }
+
+/* The filters need no more than their normal width; dragged wider, the panel would squeeze the maps on a tablet. */
+[data-testid="stApp"]:not(:has([data-testid="stExpandSidebarButton"])) [data-testid="stSidebar"] { max-width: 300px; }
+
+/* Side by side only while both parts stay readable; on a tablet or in a small window one below the other. */
+[data-testid="stMain"] [data-testid="stColumn"] { min-width: min(100%, 15.5rem); }
+
 /* Header */
+.qk-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 0 2rem;
+             margin-bottom: 0.9rem; }
 .qk-overline { margin: 0 0 0.2rem; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em;
                text-transform: uppercase; color: #1757ac; }
 .qk-title { margin: 0; font-size: 2rem; font-weight: 700; line-height: 1.15; color: var(--qk-ink); }
-.qk-sub { margin: 0.35rem 0 0.9rem; font-size: 0.95rem; color: var(--qk-ink-2); }
+.qk-sub { margin: 0.35rem 0 0; font-size: 0.95rem; color: var(--qk-ink-2); }
+.qk-by { margin: 0.35rem 0 0; font-size: 0.85rem; line-height: 1.5; color: var(--qk-ink-2); }
+.qk-by a { font-weight: 600; color: #1757ac; }
 
 /* Cards: the metric tiles, the status tiles and the keyed containers (st.container(key="card-...")) */
 [data-testid="stMetric"], .qk-card, [class*="st-key-card"] {
   background: #fff; border: 1px solid var(--qk-border) !important; border-radius: 0.75rem; box-shadow: var(--qk-shadow);
 }
-[data-testid="stMetric"] { padding: 0.9rem 1rem 0.75rem; }
 [class*="st-key-card"] { padding: 1rem 1.1rem 0.6rem; }
+.qk-card { height: 100%; padding: 15px; }  /* the padding Streamlit gives st.metric */
 [data-testid="stMetricLabel"] p, .qk-label { font-size: 0.85rem; font-weight: 600; color: var(--qk-ink-2); }
-[data-testid="stMetricValue"] { font-size: 2rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--qk-ink); }
+[data-testid="stMetricLabel"] :is(p, [data-testid="stMarkdownContainer"]) { white-space: normal; }  /* wrap, never cut off */
+[data-testid="stMetricValue"], .qk-value { font-size: 2rem; font-weight: 700; line-height: 1.25;
+  font-variant-numeric: tabular-nums; color: var(--qk-ink); }
+[data-testid="stMetricChart"] svg { background: transparent !important; }
+[data-testid="stMetricChart"] path[aria-roledescription="bar"] { fill: var(--qk-blue); }
+
+/* KPI row: all cards of a row equally high */
+.st-key-kpi :is([data-testid="stGrid"], [data-testid="stLayoutWrapper"], [data-testid="stElementContainer"]) { flex: 1; }
+.st-key-kpi [data-testid="stGrid"] { grid-auto-rows: 1fr; }
+.st-key-kpi [data-testid="stHtml"] { height: 100%; }
 
 /* Status tile: a coloured dot always next to the word, never colour alone */
-.qk-card { padding: 0.9rem 1rem 0.85rem; }
-.qk-status { display: flex; align-items: center; gap: 0.55rem; margin: 0.35rem 0 0.2rem;
-             font-size: 1.6rem; font-weight: 700; color: var(--qk-ink); }
+.qk-status { display: flex; align-items: center; gap: 0.55rem; min-height: 2.5rem; font-size: 1.6rem; }
 .qk-dot { width: 0.8rem; height: 0.8rem; border-radius: 50%; flex: none; box-shadow: 0 0 0 4px rgba(16, 24, 40, 0.06); }
 .qk-note { font-size: 0.82rem; color: var(--qk-ink-2); }
 
@@ -49,6 +74,10 @@
 .qk-place { font-weight: 600; color: var(--qk-ink); line-height: 1.3; }
 .qk-meta { font-size: 0.82rem; color: var(--qk-ink-2); }
 
+/* Captions: Streamlit fades them to 60%, which makes a link in them too pale to read */
+[data-testid="stCaptionContainer"] { opacity: 1; color: var(--qk-ink-2); }
+[data-testid="stCaptionContainer"] p { color: inherit; }
+
 /* Tabs */
 [data-testid="stTabs"] button[role="tab"] p { font-weight: 600; }
 
@@ -59,8 +88,9 @@
 .qk-legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
 .qk-legend i { width: 0.7rem; height: 0.7rem; border-radius: 50%; display: inline-block; }
 
-/* Phone: room for the sidebar button above the title */
+/* Phone: compact, so the latest quakes start on the first screen */
 @media (max-width: 640px) {
-  [data-testid="stMainBlockContainer"] { padding-top: 3.2rem; }
   .qk-title { font-size: 1.6rem; }
+  .qk-status { font-size: 1.25rem; }
+  .st-key-kpi [data-testid="stMetricChart"] { display: none; }
 }
