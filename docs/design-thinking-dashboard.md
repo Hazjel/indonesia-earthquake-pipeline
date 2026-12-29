@@ -221,7 +221,7 @@ Dua agen AI diminta menilai situs publik di laptop (1440×900), tablet (820×118
 | Tidak ada nama pembuat, tautan ke kode, atau judul saat tautan dibagikan | Selalu | Nama dan tautan di kepala halaman, cara kerja di kaki halaman, judul dan gambar pratinjau tautan |
 | Magnitudo BMKG tidak ikut diperbarui: gempa 18 Des 2026 tampil 6,8, padahal katalog BMKG sudah menulis 6,3 | Gempa yang direvisi BMKG setelah pertama kali terbit | Angka mengikuti katalog BMKG, dengan keterangan bahwa angkanya bisa berbeda dari berita pertama |
 | Gempa yang baru terasa belum ada di daftar: separuh gempa baru tampil 39 menit atau lebih setelah terjadi | Selalu, karena data BMKG menunggu publikasi per jam | Data baru dari BMKG langsung dites dan diterbitkan: 89% gempa tampil dalam 20 menit |
-| Kartu "Segar" hanya berarti sumbernya sudah dicek: data yang gagal terbit tetap tampak segar sampai 2 jam | Publikasi gagal atau macet | Hijau hanya kalau data yang masuk juga sudah tampil; kuning setelah menunggu 30 menit, merah setelah 2 jam |
+| Kartu "Segar" hanya berarti sumbernya sudah dicek: data yang gagal terbit tetap tampak segar sampai 2 jam | Publikasi gagal atau macet | Kartu langsung menyebut kalau ada data yang masuk tapi belum tampil; kuning setelah menunggu 30 menit, merah setelah 2 jam |
 | Jumlah gempa melonjak di Desember 2026, seolah-olah gempanya yang bertambah | Sejak katalog BMKG ikut dihitung | Gempa yang hanya tercatat BMKG diberi warna sendiri di grafik tren, dengan garis penanda dan keterangan |
 
 ![Tablet dan HP setelah perbaikan](img/dashboard-tablet-hp.png)

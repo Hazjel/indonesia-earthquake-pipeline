@@ -88,7 +88,7 @@ def test_quakes_only_bmkg_has_stand_apart_from_the_years_before(page):
         chart = trend_chart(page)
         assert len(chart["data"]) == 1 and not chart["layout"].get("annotations")
         assert "Hanya tercatat BMKG" not in html_text(page)
-        assert not any("oranye" in caption.value for caption in page.caption)
+        assert not any("oranye" in text.value for text in [*page.caption, *page.markdown])
 
 
 def test_a_filter_without_results_says_so_in_every_tab(page):

@@ -111,19 +111,21 @@ def test_one_stopped_part_makes_the_whole_status_red():
     assert d.overall_freshness({**health, "published": None}, NOW) == "stopped"
 
 
-def test_fresh_means_that_new_data_is_also_on_the_page():
+@pytest.mark.parametrize(
+    ("waiting", "published", "expected"),
+    [(None, 50, ("ok", "BMKG dicek 8 menit lalu · USGS dicek 55 menit lalu")),
+     # Both checks are on time, but the page does not have everything they brought: it says so at once.
+     (1, 50, ("ok", "Data baru sedang diproses. Halaman ini terakhir diperbarui 50 menit lalu.")),
+     (40, 50, ("late", "Data terbaru belum tampil. Halaman ini terakhir diperbarui 50 menit lalu.")),
+     (180, 200, ("stopped", "Data terbaru belum tampil. Halaman ini terakhir diperbarui 3 jam lalu.")),
+     (None, 180, ("late", "Halaman ini terakhir diperbarui 3 jam lalu."))],  # nothing known to be missing
+)
+def test_the_page_says_when_it_does_not_show_all_that_came_in(waiting, published, expected):
     health = {"bmkg": NOW - timedelta(minutes=8), "usgs": NOW - timedelta(minutes=55),
-              "published": NOW - timedelta(minutes=50), "unpublished": None}
-    checked = "BMKG dicek 8 menit lalu · USGS dicek 55 menit lalu"
-    assert (d.overall_freshness(health, NOW), d.freshness_note(health, NOW)) == ("ok", checked)
-    health["unpublished"] = NOW - timedelta(minutes=1)  # came in just now: its publish is running
-    assert (d.overall_freshness(health, NOW), d.freshness_note(health, NOW)) == ("ok", checked)
-
-    # Both checks are on time, but what BMKG sent 40 minutes ago is still not on the page: not "Segar".
-    health["unpublished"] = NOW - timedelta(minutes=40)
-    behind = "Data terbaru belum tampil. Halaman ini terakhir diperbarui 50 menit lalu."
-    assert (d.overall_freshness(health, NOW), d.freshness_note(health, NOW)) == ("late", behind)
-    assert not d.status_report({**health, "unpublished": NOW - timedelta(hours=3)}, NOW)["ok"]  # the monitor alarms
+              "published": NOW - timedelta(minutes=published),
+              "unpublished": NOW - timedelta(minutes=waiting) if waiting else None}
+    assert (d.overall_freshness(health, NOW), d.freshness_note(health, NOW)) == expected
+    assert d.status_report(health, NOW)["ok"] == (expected[0] != "stopped")  # what the monitor asks
 
 
 def test_the_monitor_alarms_when_a_part_stopped_not_when_it_is_late():

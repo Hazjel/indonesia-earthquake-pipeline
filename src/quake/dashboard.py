@@ -84,12 +84,13 @@ def load_health(conn: psycopg.Connection) -> dict[str, datetime | None]:
     "unpublished" is the odd one out: since when BMKG data has been waiting to be published. None: nothing waits.
     "backup" is written by scripts/backup.sh and only concerns the owner (status_report), not the page.
     """
-    rows = dict(conn.execute("select name, value from raw.ingest_state").fetchall())
-    feeds = [rows.get(f"bmkg_{feed}_snapshot") for feed in BMKG_FEEDS]
     exists = conn.execute("select to_regclass('published.build_info')").fetchone()[0]  # not before the 1st publish
-    published = conn.execute("select published_at from published.build_info").fetchone() if exists else None
+    # One statement sees one moment. With two, a publish in between would look like new data that still waits.
+    rows = dict(conn.execute("select name, value from raw.ingest_state" + (
+        " union all select 'published', published_at from published.build_info" if exists else "")).fetchall())
+    feeds = [rows.get(f"bmkg_{feed}_snapshot") for feed in BMKG_FEEDS]
     return {"bmkg": None if None in feeds else min(feeds), "usgs": rows.get("usgs_updated_after"),
-            "published": published[0] if published else None, "unpublished": rows.get("bmkg_unpublished"),
+            "published": rows.get("published"), "unpublished": rows.get("bmkg_unpublished"),
             "backup": rows.get("backup")}
 
 
@@ -299,10 +300,13 @@ def overall_freshness(health: dict, now: datetime | None = None, parts=("bmkg", 
 
 
 def freshness_note(health: dict, now: datetime | None = None) -> str:
-    """Under the status on the first screen. The checks only say how fresh the page is if what they found is on it."""
-    if overall_freshness(health, now, PUBLISHING) != "ok":
-        return f"Data terbaru belum tampil. Halaman ini terakhir diperbarui {ago(health['published'], now)}."
-    return f"BMKG dicek {ago(health['bmkg'], now)} · USGS dicek {ago(health['usgs'], now)}"
+    """Under the status on the first screen. When the sources were checked says how fresh the page is, but only if all
+    they brought is on it. If not, this says so from the first minute, long before the status changes colour."""
+    state, waits = overall_freshness(health, now, PUBLISHING), health["unpublished"]
+    if state == "ok" and not waits:
+        return f"BMKG dicek {ago(health['bmkg'], now)} · USGS dicek {ago(health['usgs'], now)}"
+    news = "" if not waits else "Data baru sedang diproses. " if state == "ok" else "Data terbaru belum tampil. "
+    return f"{news}Halaman ini terakhir diperbarui {ago(health['published'], now)}."
 
 
 def status_report(health: dict, now: datetime | None = None) -> dict:

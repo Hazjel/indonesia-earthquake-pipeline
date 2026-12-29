@@ -22,7 +22,8 @@ from psycopg.types.json import Jsonb
 from quake import bmkg, boundaries, inatews, usgs
 
 # Row in raw.ingest_state: since when has something BMKG sent been waiting to be published? No row: nothing waits.
-# load_file() adds it together with the data, publish_marts() deletes it together with the publish.
+# load_file() adds it together with the data, publish_marts() deletes it together with the publish. Files loaded again
+# by `quake reload` count as new: that is done to read them in another way, so the next BMKG run should publish.
 UNPUBLISHED = "bmkg_unpublished"
 
 DDL = """

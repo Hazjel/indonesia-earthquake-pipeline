@@ -189,8 +189,7 @@ def freshness_card():
         status_tile("Data di halaman ini", None, "Database tidak bisa dihubungi; dicoba lagi setiap menit.")
         return
     status_tile("Data di halaman ini", d.overall_freshness(status), d.freshness_note(status),
-                "Hijau: data BMKG dan USGS masuk sesuai jadwal dan sudah tampil di sini. Kuning: terlambat. "
-                "Merah: berhenti.")
+                "Hijau: data BMKG dan USGS masuk dan tampil sesuai jadwal. Kuning: terlambat. Merah: berhenti.")
 
 
 # ------------------------------------------------------------------ top layer
@@ -258,8 +257,8 @@ with recent_card:
             f"<div><div class='qk-place'>{html.escape(d.location_label(q))}</div>"
             f"<div class='qk-meta'>{html.escape(' · '.join(meta))}</div></div></div>")
     st.html("".join(rows) if rows else f"<p class='qk-note'>{NO_MATCH}</p>")
-    st.caption("Gempa baru biasanya tampil dalam 20 menit setelah terjadi. Di berita, magnitudo biasa disebut 'SR'. "
-               "Angka BMKG di sini yang terbaru, jadi bisa berbeda dari berita pertama.")
+    st.caption("Gempa baru dari BMKG biasanya tampil dalam 20 menit setelah terjadi. Di berita, magnitudo biasa "
+               "disebut 'SR'. Angka BMKG di sini yang terbaru, jadi bisa berbeda dari berita pertama.")
 
 # ------------------------------------------------------------------ detail tabs
 AXES = dict(plot_bgcolor="white", margin=dict(l=0, r=0, t=10, b=0))
@@ -287,8 +286,9 @@ with tab_trend:
             if monthly["month"].iloc[0] < pd.Timestamp(d.BMKG_SINCE) <= monthly["month"].iloc[-1]:
                 edge = pd.Timestamp(d.BMKG_SINCE) - pd.Timedelta(days=15)  # a bar is centred on the 1st of its month
                 bars.add_vline(x=edge, line=dict(color=INK_2, width=1, dash="dot"), layer="below")
-                bars.add_annotation(x=edge, y=1, yref="paper", xanchor="right", yanchor="bottom", showarrow=False,
-                                    text="Des 2026: data BMKG mulai ikut dihitung", font_color=INK_2)
+                # The text ends at the right edge, not at the line: in a short period it would run off a phone screen.
+                bars.add_annotation(x=1, xref="paper", y=1, yref="paper", xanchor="right", yanchor="bottom",
+                                    showarrow=False, text="Des 2026: data BMKG mulai ikut dihitung", font_color=INK_2)
                 bars.update_layout(margin_t=26)
         show(bars)
         st.caption("Lonjakan biasanya berasal dari rentetan gempa susulan setelah satu gempa besar, "
@@ -413,7 +413,7 @@ def health_panel():
         when = d.wib_time(status[part]) if status[part] else "belum pernah"
         state = d.overall_freshness(status, parts=d.PUBLISHING if part == "published" else (part,))
         waiting = (f"Data BMKG dari {d.wib_time(status['unpublished'])} belum terbit. "
-                   if part == "published" and state != "ok" and status["unpublished"] else "")
+                   if part == "published" and status["unpublished"] else "")
         with col:
             status_tile(name, state, f"{waiting}Terakhir: {when} ({d.ago(status[part])}). Jadwal: {schedule}.")
     if info:
@@ -429,8 +429,7 @@ with tab_health:
     st.markdown(
         "**Batasan data yang perlu diketahui**\n"
         "- Riwayat BMKG baru dikumpulkan sejak Desember 2026; sebelum itu hampir semuanya data USGS. Karena katalog "
-        "InaTEWS BMKG juga mencatat gempa kecil, jumlah gempa per bulan naik sejak saat itu (bagian oranye di tab "
-        "Tren).\n"
+        "InaTEWS BMKG juga mencatat gempa kecil, jumlah gempa per bulan naik sejak saat itu.\n"
         "- USGS jarang mencatat gempa kecil (di bawah sekitar magnitudo 4) di Indonesia.\n"
         "- Peta provinsi memakai 34 provinsi (batas 2017).\n"
         "- \"Dirasakan\" berarti ada laporan dari warga; tidak ada laporan bukan berarti tidak terasa.\n"
