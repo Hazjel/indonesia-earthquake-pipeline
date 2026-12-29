@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
 import psycopg
 import pytest
 import streamlit as st
@@ -24,7 +25,6 @@ def catalogue():
         lat=[-8.3, -0.3, -9.1, 6.2, -4.9], lon=[116.4, 119.8, 121.4, 126.1, 94.3],
         depth_km=[34.0, 20.0, 10.0, 600.0, float("nan")], depth_class=["dangkal", "dangkal", "dangkal", "dalam", None],
         province_iso=["ID-NB", "ID-ST", "ID-NT", None, None], felt_description=None, tsunami_potential=None,
-        usgs_magnitude=df["magnitude"].where(df["in_usgs"]), bmkg_magnitude=df["magnitude"].where(df["in_bmkg"]),
     )
 
 
@@ -50,19 +50,71 @@ def messages(page):
     return [info.value for info in page.info]
 
 
+def charts(page):
+    return [json.loads(chart.proto.spec) for chart in page.get("plotly_chart")]
+
+
 def trend_chart(page):
     """The bars per month: the only chart with the axis title 'Gempa per bulan'."""
-    charts = [json.loads(chart.proto.spec) for chart in page.get("plotly_chart")]
-    return next(c for c in charts if c["layout"].get("yaxis", {}).get("title", {}).get("text") == "Gempa per bulan")
+    return next(c for c in charts(page)
+                if c["layout"].get("yaxis", {}).get("title", {}).get("text") == "Gempa per bulan")
 
 
 def test_page_shows_the_numbers_and_who_made_it(page):
     assert not page.exception
-    assert messages(page) == ["Belum ada gempa yang tercatat di kedua sumber dalam filter ini."]
+    assert messages(page) == ["Belum ada gempa yang punya magnitudo dari kedua sumber dalam filter ini."]
     assert page.metric[0].value == "5"
     text = html_text(page)
     assert "2 gempa, terbaru: Sulawesi Tengah, 28 Sep 2018" in text
     assert "Jian Hazel Sitorus" in text and "https://github.com/Hazjel/indonesia-earthquake-pipeline" in text
+
+
+def test_map_shows_every_quake_or_the_squares_with_most(page, monkeypatch):
+    assert page.segmented_control[0].value == "Setiap gempa"  # five quakes: as dots, the shallow ones on top
+    dots = [trace["name"] for trace in charts(page)[0]["data"] if trace.get("name")]
+    assert dots == ["tidak diketahui", "dalam", "dangkal"]
+
+    page.segmented_control[0].set_value("Paling sering").run()
+    squares = charts(page)[0]
+    assert not page.exception and len(squares["layout"]["map"]["layers"]) == 1  # one colour: 1 quake in each of 5
+    assert len(squares["layout"]["map"]["layers"][0]["source"]["coordinates"]) == 5
+    assert ["1", "Magnitudo 7,5 (USGS, mww)", "28 Sep 2018, 17.02 WIB", "di sekitar Donggala"] in (
+        squares["data"][0]["customdata"])
+    assert not any("choropleth" in trace["type"] for trace in squares["data"])  # Plotly would not fit the map then
+    assert "1–4" in html_text(page) and "5–19" not in html_text(page)  # the legend names what the map shows
+
+    many = {**d.load_snapshot(None), "facts": pd.concat([catalogue()] * 201, ignore_index=True)}
+    monkeypatch.setattr(d, "load_snapshot", lambda conn: many)
+    st.cache_data.clear()
+    page.run()
+    assert not page.exception and page.metric[0].value == "1.005"
+    assert page.segmented_control[0].value == "Paling sering" and "100 ke atas" in html_text(page)
+    assert any("Kotak tersibuk: 201 gempa (di sekitar Donggala)." in text.value for text in page.caption)
+
+
+def test_comparison_shows_only_quakes_with_both_magnitudes(page, monkeypatch):
+    facts = catalogue()
+    facts.loc[2, ["in_usgs", "usgs_magnitude"]] = [True, 4.1]  # quake c is now in both catalogues
+    snapshot = {**d.load_snapshot(None), "facts": facts}
+    monkeypatch.setattr(d, "load_snapshot", lambda conn: snapshot)
+    st.cache_data.clear()
+    page.run()
+    assert not page.exception and not messages(page)
+    assert any("Ini baru 1 pasangan" in text.value for text in page.caption)
+
+    facts.loc[2, "usgs_magnitude"] = float("nan")
+    st.cache_data.clear()
+    page.run()
+    assert not page.exception
+    assert messages(page) == ["Belum ada gempa yang punya magnitudo dari kedua sumber dalam filter ini."]
+
+
+def test_page_names_the_active_filters(page):
+    assert "Filter aktif" not in html_text(page) and any("Lombok" in text.value for text in page.caption)
+    page.select_slider[0].set_value(5.0)
+    page.multiselect[0].select("Sulawesi").run()
+    assert "<b>Filter aktif:</b> magnitudo 5,0 ke atas · Sulawesi</p>" in html_text(page)
+    assert not any("Lombok" in text.value for text in page.caption)  # the example may not be in the picture
 
 
 def test_page_says_so_when_new_data_is_not_on_it_yet(page, monkeypatch):
@@ -74,6 +126,10 @@ def test_page_says_so_when_new_data_is_not_on_it_yet(page, monkeypatch):
     assert not page.exception
     assert text.count("Terlambat") == 2  # the card at the top and the tile about publishing; both checks are on time
     assert "Data terbaru belum tampil." in text and "BMKG dicek 0 menit lalu" not in text
+
+    monkeypatch.setattr(d, "load_health", lambda conn: {**health, "usgs": None})
+    st.cache_data.clear()
+    assert "Terakhir: belum pernah. Jadwal: setiap jam." in html_text(page.run())
 
 
 def test_quakes_only_bmkg_has_stand_apart_from_the_years_before(page):
@@ -105,19 +161,18 @@ def test_quakes_outside_the_provinces_have_no_empty_province_charts(page):
     assert not page.exception
     assert page.metric[0].value == "2"
     assert "Semua gempa dalam filter ini terjadi di luar provinsi Indonesia." in messages(page)
-    assert len(page.dataframe) == 1  # only the list; no empty table per province
+    assert len(page.dataframe) == 2  # the numbers per month and the list; no empty table per province
 
 
 def test_every_step_of_the_animation_replaces_every_depth_class(page):
     before = len(page.get("plotly_chart"))
     page.toggle[0].set_value(True).run()
     assert not page.exception
-    charts = [json.loads(chart.proto.spec) for chart in page.get("plotly_chart")]
-    assert len(charts) == before + 1
-    frames = next(chart["frames"] for chart in charts if chart.get("frames"))
+    assert len(charts(page)) == before + 1
+    frames = next(chart["frames"] for chart in charts(page) if chart.get("frames"))
     assert [frame["name"] for frame in frames] == ["Mar 2016", "Agu 2018", "Sep 2018", "Des 2026"]
     # A class without quakes in a month must still be in the step, or the map keeps the dots of the month before.
-    assert all([trace["name"] for trace in frame["data"]] == d.DEPTH_ORDER for frame in frames)
+    assert all([trace["name"] for trace in frame["data"]] == d.DEPTH_ORDER[::-1] for frame in frames)
 
 
 def test_status_address_answers_503_when_something_is_wrong(monkeypatch):

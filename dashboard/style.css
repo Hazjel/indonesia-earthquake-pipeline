@@ -39,6 +39,7 @@
 .qk-sub { margin: 0.35rem 0 0; font-size: 0.95rem; color: var(--qk-ink-2); }
 .qk-by { margin: 0.35rem 0 0; font-size: 0.85rem; line-height: 1.5; color: var(--qk-ink-2); }
 .qk-by a { font-weight: 600; color: #1757ac; }
+.qk-filters { margin: 0; font-size: 0.9rem; color: var(--qk-ink); }
 
 /* Cards: the metric tiles, the status tiles and the keyed containers (st.container(key="card-...")) */
 [data-testid="stMetric"], .qk-card, [class*="st-key-card"] {
@@ -66,11 +67,11 @@
 /* Latest quakes */
 .qk-quake { display: flex; gap: 0.8rem; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid #eef1f5; }
 .qk-quake:last-child { border-bottom: 0; }
-.qk-mag { flex: none; width: 4.3rem; padding: 0.35rem 0; border-radius: 0.6rem; text-align: center;
+.qk-mag { flex: none; width: 5rem; padding: 0.35rem 0; border-radius: 0.6rem; text-align: center;
           background: var(--qk-blue-soft); color: var(--qk-blue-dark); }
 .qk-mag.strong { background: var(--qk-blue-dark); color: #fff; }
 .qk-mag-num { display: block; font-size: 1.15rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.qk-mag-cap { display: block; font-size: 0.65rem; font-weight: 600; opacity: 0.85; }
+.qk-mag-cap { display: block; font-size: 0.75rem; font-weight: 600; }
 .qk-place { font-weight: 600; color: var(--qk-ink); line-height: 1.3; }
 .qk-meta { font-size: 0.82rem; color: var(--qk-ink-2); }
 

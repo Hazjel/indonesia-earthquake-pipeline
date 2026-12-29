@@ -5,6 +5,7 @@ plus a few raw timestamps for the data-health status. Text is Indonesian, number
 formatting (23.916; 5,4) and times are shown in WIB.
 """
 
+import math
 from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
@@ -16,12 +17,16 @@ DEPTH_ORDER = ["dangkal", "menengah", "dalam", "tidak diketahui"]  # USGS someti
 BMKG_FEEDS = ("gempaterkini", "gempadirasakan", "autogempa", "inatews")  # inatews: the InaTEWS catalogue
 OUTSIDE_PROVINCES = "Di luar provinsi Indonesia"
 BMKG_SINCE = date(2026, 12, 1)  # the month in which this pipeline began to collect BMKG's data, small quakes included
+SQUARE = 0.5  # side of a square on the map "Paling sering", in degrees: about 55 km
+# Quakes per square: the lowest number of each class and its name. Fixed, so a colour means the same with every filter.
+SQUARE_CLASSES = {1: "1–4", 5: "5–19", 20: "20–49", 50: "50–99", 100: "100 ke atas"}
 
 FACTS_SQL = """
 select f.earthquake_id, f.event_time_utc, f.event_date_wib, f.lat, f.lon, f.depth_km, f.depth_class,
        f.magnitude, f.magnitude_type, f.magnitude_class, f.primary_source, f.in_usgs, f.in_bmkg,
-       f.location_type, f.province_iso, p.province_name, p.region, f.country_name_id, f.has_felt_report,
-       f.felt_description, f.tsunami_potential, f.usgs_magnitude, f.usgs_magnitude_type, f.bmkg_magnitude,
+       f.location_type, f.province_iso, p.province_name, p.region, f.country_name_id,
+       f.nearest_city, f.nearest_city_km, f.nearest_city_direction, f.has_felt_report, f.felt_description,
+       f.tsunami_potential, f.usgs_magnitude, f.usgs_magnitude_type, f.bmkg_magnitude,
        f.source_time_diff_s, f.source_distance_km
 from published.fct_earthquakes as f
 left join published.dim_province as p using (province_iso)
@@ -33,7 +38,7 @@ def load_facts(conn: psycopg.Connection) -> pd.DataFrame:
     df = pd.DataFrame(cur.fetchall(), columns=[c.name for c in cur.description])
     df["event_time_utc"] = pd.to_datetime(df["event_time_utc"], utc=True)
     df["event_date_wib"] = pd.to_datetime(df["event_date_wib"]).dt.date
-    for column in ("lat", "lon", "depth_km", "magnitude", "usgs_magnitude", "bmkg_magnitude",
+    for column in ("lat", "lon", "depth_km", "magnitude", "usgs_magnitude", "bmkg_magnitude", "nearest_city_km",
                    "source_time_diff_s", "source_distance_km"):
         df[column] = pd.to_numeric(df[column])
     return df
@@ -143,8 +148,35 @@ def monthly_counts(df: pd.DataFrame, start: date | None = None, end: date | None
     return out
 
 
+def month_ticks(monthly: pd.DataFrame, most: int = 6) -> tuple[list, list[str]]:
+    """Where the axis of the monthly chart gets a label, and which: years for a long period, else months. Plotly would
+    write the months in English."""
+    long = len(monthly) > 24
+    ticks = monthly[monthly["month"].dt.month == 1] if long else monthly
+    ticks = ticks.iloc[::max(1, math.ceil(len(ticks) / most))]
+    return ticks["month"].tolist(), (ticks["month"].dt.strftime("%Y") if long else ticks["label"]).tolist()
+
+
 def latest(df: pd.DataFrame, n: int = 5) -> pd.DataFrame:
     return df.sort_values("event_time_utc", ascending=False).head(n)
+
+
+def squares(df: pd.DataFrame) -> pd.DataFrame:
+    """For the map "Paling sering": one row per square with quakes. The row is the strongest quake there (if several:
+    the latest), plus the square's south-west corner, its number of quakes and the class of that number (0 = fewest)."""
+    out = df.assign(south=df["lat"] // SQUARE * SQUARE, west=df["lon"] // SQUARE * SQUARE)
+    out["gempa"] = out.groupby(["south", "west"])["lat"].transform("size")
+    out["kelas"] = sum((out["gempa"] >= lowest).astype(int) for lowest in SQUARE_CLASSES) - 1
+    ranked = out.sort_values(["magnitude", "event_time_utc"], ascending=False)
+    return ranked.drop_duplicates(["south", "west"]).reset_index(drop=True)
+
+
+def square_shapes(squares: pd.DataFrame) -> dict:
+    """The squares as one GeoJSON shape."""
+    return {"type": "MultiPolygon", "coordinates": [
+        [[[w, s], [w + SQUARE, s], [w + SQUARE, s + SQUARE], [w, s + SQUARE], [w, s]]]
+        for s, w in zip(squares["south"], squares["west"], strict=True)
+    ]}
 
 
 def province_counts(df: pd.DataFrame) -> pd.DataFrame:
@@ -166,14 +198,15 @@ def province_by_year(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def source_comparison(df: pd.DataFrame) -> dict:
-    """How the two catalogues relate in the selection: overlap counts and the matched pairs."""
+    """How the two catalogues relate in the selection: overlap counts, and the matched pairs with both magnitudes."""
     both = df[df["in_usgs"] & df["in_bmkg"]]
+    pairs = both.dropna(subset=["usgs_magnitude", "bmkg_magnitude"])
     return {
         "both": len(both),
         "usgs_only": int((df["in_usgs"] & ~df["in_bmkg"]).sum()),
         "bmkg_only": int((df["in_bmkg"] & ~df["in_usgs"]).sum()),
-        "pairs": both,
-        "mean_diff": float((both["bmkg_magnitude"] - both["usgs_magnitude"]).mean()) if len(both) else None,
+        "pairs": pairs,
+        "mean_diff": float((pairs["bmkg_magnitude"] - pairs["usgs_magnitude"]).mean()) if len(pairs) else None,
     }
 
 
@@ -185,18 +218,20 @@ def felt_text(row) -> str:
 
 
 def latest_table(df: pd.DataFrame, n: int = 50) -> pd.DataFrame:
-    """The n most recent quakes, as a table with Indonesian headings."""
+    """The n most recent quakes, as a table with Indonesian headings. The last two columns are often empty; then they
+    are left out."""
     rows = latest(df, n)
-    return pd.DataFrame({
+    table = pd.DataFrame({
         "Waktu (WIB)": rows["event_time_utc"].map(lambda t: wib_time(t).removesuffix(" WIB")),
         "Magnitudo": rows["magnitude"].map(fmt_mag),
-        "Lokasi": rows.apply(location_label, axis=1),
-        "Sumber": rows.apply(lambda r: "BMKG" if r["primary_source"] == "BMKG" else f"USGS ({r['magnitude_type']})",
-                             axis=1),
+        "Kota terdekat": rows.apply(city_label, axis=1),
+        "Wilayah": rows.apply(location_label, axis=1),
         "Kedalaman": rows["depth_km"].map(fmt_depth),
+        "Magnitudo menurut": rows.apply(magnitude_source, axis=1),
         "Dirasakan": rows.apply(felt_text, axis=1),
         "Potensi tsunami (BMKG)": rows["tsunami_potential"].fillna("–"),
     })
+    return table.drop(columns=[c for c in table.columns[-2:] if (table[c] == "–").all()])
 
 
 # ------------------------------------------------------------------ wording (Indonesian)
@@ -212,17 +247,25 @@ def fmt_mag(m: float | None) -> str:
 
 
 def fmt_depth(km: float | None) -> str:
-    """33.4 -> '33 km'; unknown -> 'tidak diketahui'"""
-    return "tidak diketahui" if pd.isna(km) else f"{round(km)} km"
+    """69.8 -> '69 km' (rounded down, because it still counts as shallow: under 70); unknown -> 'tidak diketahui'"""
+    return "tidak diketahui" if pd.isna(km) else f"{int(km)} km"
+
+
+def fmt_date(day: date) -> str:
+    """-> '16 Des 2026'"""
+    return f"{day.day} {MONTHS[day.month - 1]} {day.year}"
 
 
 def magnitude_source(row) -> str:
-    """Whose magnitude is shown: 'BMKG' or 'USGS, mb' (USGS with its magnitude type)."""
-    return "BMKG" if row["primary_source"] == "BMKG" else f"USGS, {row['magnitude_type']}"
+    """Whose magnitude is shown: 'USGS, mb' (with its magnitude type) or 'BMKG', and then USGS's number, if any
+    (with a non-breaking space, so a narrow screen never puts the number alone on the next line)."""
+    if row["primary_source"] != "BMKG":
+        return "USGS" if pd.isna(row["magnitude_type"]) else f"USGS, {row['magnitude_type']}"
+    return "BMKG" if pd.isna(row["usgs_magnitude"]) else f"BMKG; USGS\u00a0{fmt_mag(row['usgs_magnitude'])}"
 
 
 def magnitude_label(row) -> str:
-    """'Magnitudo 5,4 (BMKG)' or 'Magnitudo 4,6 (USGS, mb)'. Never converted to 'SR'."""
+    """'Magnitudo 5,4 (BMKG; USGS 5,1)' or 'Magnitudo 4,6 (USGS, mb)'. Never converted to 'SR'."""
     if pd.isna(row["magnitude"]):
         return "Magnitudo tidak diketahui"
     return f"Magnitudo {fmt_mag(row['magnitude'])} ({magnitude_source(row)})"
@@ -239,20 +282,36 @@ def location_label(row) -> str:
     return "Laut lepas"
 
 
+def city_label(row) -> str:
+    """'43 km barat daya Ruteng': where the quake was, seen from the nearest Indonesian city."""
+    km, city = round(row["nearest_city_km"]), row["nearest_city"]
+    return f"{km} km {row['nearest_city_direction']} {city}" if km else f"di sekitar {city}"
+
+
+def filter_note(period: tuple[date, date], whole_period: tuple[date, date], min_magnitude: float | None,
+                regions: list[str], source: str) -> str:
+    """The active filters in words, '' without any. The filter panel is closed on a phone, and without this line the
+    numbers would look as if they were about all quakes."""
+    parts = [] if period == whole_period else [f"{fmt_date(period[0])} sampai {fmt_date(period[1])}"]
+    parts += [] if min_magnitude is None else [f"magnitudo {fmt_mag(min_magnitude)} ke atas"]
+    parts += regions
+    parts += [] if source == "Semua" else [f"tercatat oleh {source}"]
+    return " · ".join(parts)
+
+
 def biggest_note(k: dict) -> str:
     """Under the highest magnitude (k: kpis()): '3 gempa, terbaru: Maluku, 15 Agu 2026'; nothing if unknown."""
     quake, ties = k["biggest"], k["biggest_ties"]
     if not ties:  # no quakes, or none with a known magnitude
         return ""
-    day = quake["event_date_wib"]
-    where = f"{location_label(quake)}, {day.day} {MONTHS[day.month - 1]} {day.year}"
+    where = f"{location_label(quake)}, {fmt_date(quake['event_date_wib'])}"
     return where if ties == 1 else f"{ties} gempa, terbaru: {where}"
 
 
 def wib_time(ts: pd.Timestamp | datetime) -> str:
     """-> '16 Des 2026, 07.47 WIB'"""
     t = pd.Timestamp(ts).tz_convert(WIB)
-    return f"{t.day} {MONTHS[t.month - 1]} {t.year}, {t:%H.%M} WIB"
+    return f"{fmt_date(t)}, {t:%H.%M} WIB"
 
 
 def ago(ts: datetime | None, now: datetime | None = None) -> str:

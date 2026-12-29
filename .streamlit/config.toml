@@ -2,7 +2,7 @@
 # Palette: slate neutrals + the chart blue; font Plus Jakarta Sans (Tokotype, an Indonesian type foundry).
 [theme]
 base = "light"
-primaryColor = "#257de0"            # chart blue: sliders, radios, focus rings, active tab
+primaryColor = "#1757ac"            # sliders, radios, focus rings, active tab; readable as text (at least 6 : 1)
 blueColor = "#257de0"               # metric sparklines
 linkColor = "#1757ac"               # darker step of the same ramp, readable as text
 backgroundColor = "#f5f7fa"         # page; cards and charts sit on white

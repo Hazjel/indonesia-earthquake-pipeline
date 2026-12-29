@@ -7,7 +7,6 @@ Layout follows docs/design-thinking-dashboard.md: the top layer answers four que
 import html
 import os
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -20,10 +19,13 @@ import streamlit as st
 from quake import dashboard as d
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://quake:quake@localhost:5433/quake")
-# Colours from a validated palette (colour-blind safe): one blue, light -> dark = shallow -> deep.
-DEPTH_COLOURS = {"dangkal": "#84b9f3", "menengah": "#257de0", "dalam": "#0f4a96", "tidak diketahui": "#a3a3a3"}
-DEPTH_NAMES = {"dangkal": "dangkal (< 70 km)", "menengah": "menengah (70–300 km)", "dalam": "dalam (≥ 300 km)",
+# Colours from a validated palette (colour-blind safe): one blue, dark = shallow, because those are felt most.
+DEPTH_COLOURS = {"dangkal": "#0a2a5a", "menengah": "#1757ac", "dalam": "#338ced", "tidak diketahui": "#a3a3a3"}
+DEPTH_NAMES = {"dangkal": "dangkal (0–69 km)", "menengah": "menengah (70–299 km)", "dalam": "dalam (300+ km)",
                "tidak diketahui": "tidak diketahui"}
+DRAWN = d.DEPTH_ORDER[::-1]  # the last one lies on top: shallow quakes must not hide under deep ones
+MAP_VIEWS = ["Paling sering", "Setiap gempa"]
+SQUARE_COLOURS = ["#5aa2ee", "#2f83e4", "#1a5db3", "#113f7c", "#071d40"]  # per class of d.SQUARE_CLASSES
 BAR_COLOUR = "#257de0"
 # The bars per month. The blue part compares over all years, the orange part was added in December 2026. Not two
 # blues: on a phone a bar is 2 px wide, and there a light blue is hard to see and a thin dark one looks light.
@@ -82,7 +84,61 @@ def whole_steps(largest):
 def legend(title: str, items):
     """Legend as HTML above a chart (items: colour and name): it wraps on a phone instead of covering the chart."""
     st.html(f"<div class='qk-legend'><span class='qk-legend-title'>{title}</span>" + "".join(
-        f"<span><i style='background:{colour}'></i>{html.escape(name)}</span>" for colour, name in items) + "</div>")
+        f" <span><i style='background:{colour}'></i>{html.escape(name)}</span>" for colour, name in items) + "</div>")
+
+
+def depth_legend(points):
+    present = set(points["depth_class"])
+    legend("Kedalaman", [(DEPTH_COLOURS[c], DEPTH_NAMES[c]) for c in d.DEPTH_ORDER if c in present])
+
+
+def often_map(df):
+    """Where quakes happen most: squares, darker = more quakes. (Thousands of dots hide each other.)
+    The squares are plain map layers: with a choropleth, Plotly does not fit the map to what it shows (see fit_to).
+    An invisible dot in the middle of each square carries its tooltip."""
+    squares = d.squares(df)
+    classes = sorted(squares["kelas"].unique())
+    fig = go.Figure(go.Scattermap(
+        lat=squares["south"] + d.SQUARE / 2, lon=squares["west"] + d.SQUARE / 2, marker_opacity=0,
+        customdata=list(zip(squares["gempa"].map(d.fmt_int), squares.apply(d.magnitude_label, axis=1),
+                            squares["event_time_utc"].map(d.wib_time), squares.apply(d.city_label, axis=1),
+                            strict=True)),
+        hovertemplate="<b>%{customdata[0]} gempa di kotak ini</b><br>Terkuat: %{customdata[1]}<br>%{customdata[2]}<br>"
+                      "%{customdata[3]}<extra></extra>"))
+    fig.update_layout(height=395, map=dict(style="carto-positron", layers=[
+        dict(source=d.square_shapes(squares[squares["kelas"] == i]), type="fill", color=SQUARE_COLOURS[i],
+             opacity=0.9, below="watername_ocean", fill_outlinecolor="rgba(0,0,0,0)") for i in classes]))
+    fit_to(fig, df)
+    legend("Jumlah gempa", [(SQUARE_COLOURS[i], list(d.SQUARE_CLASSES.values())[i]) for i in classes])
+    show(fig)
+    busiest = squares.loc[squares["gempa"].idxmax()]  # in words, for who cannot point at a square
+    st.caption(f"Makin gelap = makin sering. Satu kotak kira-kira 55 × 55 km. Kotak tersibuk: "
+               f"{d.fmt_int(busiest['gempa'])} gempa ({d.city_label(busiest)}).")
+
+
+def quake_map(df):
+    """Every quake as a dot: size = magnitude, colour = depth."""
+    points = df.assign(
+        ukuran=((df["magnitude"] - 2).clip(lower=0.5) ** 2).fillna(0.25),
+        lokasi=df.apply(d.location_label, axis=1),
+        kota=df.apply(d.city_label, axis=1),
+        waktu=df["event_time_utc"].map(d.wib_time),
+        magnitudo=df.apply(d.magnitude_label, axis=1),
+        kedalaman=df["depth_km"].map(d.fmt_depth),
+        depth_class=df["depth_class"].fillna("tidak diketahui"),
+    )
+    fig = px.scatter_map(
+        points, lat="lat", lon="lon", color="depth_class", size="ukuran",
+        category_orders={"depth_class": DRAWN}, color_discrete_map=DEPTH_COLOURS,
+        custom_data=["waktu", "magnitudo", "lokasi", "kedalaman", "kota"], size_max=11,
+        map_style="carto-positron", opacity=0.7, height=395,
+    )
+    fig.update_traces(hovertemplate="<b>%{customdata[1]}</b><br>%{customdata[4]}<br>%{customdata[2]}<br>"
+                                    "%{customdata[0]}<br>Kedalaman %{customdata[3]}<extra></extra>")
+    fit_to(fig, df)
+    depth_legend(points)
+    show(fig)
+    st.caption("Titik besar = magnitudo besar. Gempa dangkal biasanya lebih terasa.")
 
 
 def fit_to(fig, points):
@@ -101,17 +157,16 @@ def page_header():
             "Kode dan cara kerjanya di GitHub</a></p></header>")
 
 
-def card(title: str, value: str, note: str, hover: str = ""):
+def card(title: str, value: str, note: str):
     """A card like st.metric, with a line of explanation under the value (value: trusted HTML)."""
-    st.html(f"<div class='qk-card' title='{html.escape(hover)}'><div class='qk-label'>{html.escape(title)}</div>"
+    st.html(f"<div class='qk-card'><div class='qk-label'>{html.escape(title)}</div>"
             f"<div class='qk-value'>{value}</div><div class='qk-note'>{html.escape(note)}</div></div>")
 
 
-def status_tile(title: str, state: str | None, note: str, hover: str = ""):
+def status_tile(title: str, state: str | None, note: str):
     """A card with a coloured dot next to the status word (never colour alone)."""
     colour, word = d.STATUS[state] if state else ("#a3a3a3", "Tidak diketahui")
-    card(title, f"<span class='qk-status'><span class='qk-dot' style='background:{colour}'></span>{word}</span>",
-         note, hover)
+    card(title, f"<span class='qk-status'><span class='qk-dot' style='background:{colour}'></span>{word}</span>", note)
 
 
 def wait_and_retry(message: str):
@@ -154,7 +209,8 @@ with st.sidebar:
                            format="DD/MM/YYYY")
     start, end = period if len(period) == 2 else (period[0], period[0])
     min_mag = st.select_slider("Magnitudo minimum", options=[None, 3.0, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0],
-                               value=None, format_func=lambda m: "semua" if m is None else d.fmt_mag(m))
+                               value=None, format_func=lambda m: "semua" if m is None else d.fmt_mag(m),
+                               help="Kalau BMKG dan USGS sama-sama mencatat sebuah gempa, angka BMKG yang dipakai.")
     regions = st.multiselect(
         "Wilayah", ["Sumatera", "Jawa", "Bali dan Nusa Tenggara", "Kalimantan", "Sulawesi", "Maluku", "Papua",
                     d.OUTSIDE_PROVINCES],
@@ -167,6 +223,7 @@ k = d.kpis(df)
 monthly = d.monthly_counts(df, start, end)
 # Quakes only BMKG has count since December 2026: then the numbers before and after need an explanation.
 mixed = source != "BMKG" and bool(monthly["only_bmkg"].any())
+everything = len(df) == len(df_all)  # the examples (Lombok, Palu) are certain to be in the picture only then
 
 
 def checked_health():
@@ -188,12 +245,14 @@ def freshness_card():
     if status is None:
         status_tile("Data di halaman ini", None, "Database tidak bisa dihubungi; dicoba lagi setiap menit.")
         return
-    status_tile("Data di halaman ini", d.overall_freshness(status), d.freshness_note(status),
-                "Hijau: data BMKG dan USGS masuk dan tampil sesuai jadwal. Kuning: terlambat. Merah: berhenti.")
+    status_tile("Data di halaman ini", d.overall_freshness(status), d.freshness_note(status))
 
 
 # ------------------------------------------------------------------ top layer
 page_header()
+filters = d.filter_note((start, end), (first, last), min_mag, regions, source)
+if filters:
+    st.html(f"<p class='qk-filters'><b>Filter aktif:</b> {html.escape(filters)}</p>")
 
 # Two pairs of cards: four in a row on a laptop, two rows of two on a tablet or phone (never three and one).
 pairs = st.grid(2, min_column_width=380, key="kpi")
@@ -212,36 +271,9 @@ with right:
 
 # Latest quakes first: on a phone the columns stack, and someone who just felt a quake wants that list
 # before the map (persona Rina in docs/design-thinking-dashboard.md).
-recent_col, map_col = st.columns([1, 2])
+recent_col, map_col = st.columns([2, 3])
 recent_card = recent_col.container(key="card-recent")
 map_card = map_col.container(key="card-map")
-
-with map_card:
-    st.subheader("Di mana gempa terjadi?")
-    if df.empty:
-        st.info(NO_MATCH)
-    else:
-        points = df.assign(
-            ukuran=((df["magnitude"] - 2).clip(lower=0.5) ** 2).fillna(0.25),
-            lokasi=df.apply(d.location_label, axis=1),
-            waktu=df["event_time_utc"].map(d.wib_time),
-            magnitudo=df.apply(d.magnitude_label, axis=1),
-            kedalaman=df["depth_km"].map(d.fmt_depth),
-            depth_class=df["depth_class"].fillna("tidak diketahui"),
-        )
-        fig = px.scatter_map(
-            points, lat="lat", lon="lon", color="depth_class", size="ukuran",
-            category_orders={"depth_class": d.DEPTH_ORDER}, color_discrete_map=DEPTH_COLOURS,
-            custom_data=["waktu", "magnitudo", "lokasi", "kedalaman"], size_max=11,
-            map_style="carto-positron", opacity=0.6, height=395,
-        )
-        fig.update_traces(hovertemplate="<b>%{customdata[1]}</b><br>%{customdata[2]}<br>"
-                                        "%{customdata[0]}<br>Kedalaman %{customdata[3]}<extra></extra>")
-        fit_to(fig, df)
-        present = [c for c in d.DEPTH_ORDER if c in set(points["depth_class"])]
-        legend("Kedalaman", [(DEPTH_COLOURS[c], DEPTH_NAMES[c]) for c in present])
-        show(fig)
-        st.caption("Titik besar = magnitudo besar. Gempa dangkal biasanya paling terasa di permukaan.")
 
 with recent_card:
     st.subheader("Gempa terbaru")
@@ -252,13 +284,26 @@ with recent_card:
         meta += ["dirasakan"] if q["has_felt_report"] else []
         rows.append(
             f"<div class='qk-quake'><div class='qk-mag{strong}'>"
-            f"<span class='qk-mag-num'>{d.fmt_mag(q['magnitude'])}</span>"
+            f"<span class='qk-mag-num'>{d.fmt_mag(q['magnitude'])}</span> "
             f"<span class='qk-mag-cap'>magnitudo</span></div>"
-            f"<div><div class='qk-place'>{html.escape(d.location_label(q))}</div>"
+            f"<div><div class='qk-place'>{html.escape(d.city_label(q))}</div>"
+            f"<div class='qk-meta'>{html.escape(d.location_label(q))}</div>"
             f"<div class='qk-meta'>{html.escape(' · '.join(meta))}</div></div></div>")
     st.html("".join(rows) if rows else f"<p class='qk-note'>{NO_MATCH}</p>")
     st.caption("Gempa baru dari BMKG biasanya tampil dalam 20 menit setelah terjadi. Di berita, magnitudo biasa "
                "disebut 'SR'. Angka BMKG di sini yang terbaru, jadi bisa berbeda dari berita pertama.")
+
+with map_card:
+    st.subheader("Di mana gempa terjadi?")
+    if df.empty:
+        st.info(NO_MATCH)
+    else:
+        # With many quakes the dots would cover each other, so the page starts with the squares. The key: a choice
+        # made for many quakes does not stay for a few, and the other way round.
+        many = len(df) > 1000
+        view = st.segmented_control("Tampilan peta", MAP_VIEWS, default=MAP_VIEWS[0 if many else 1], required=True,
+                                    key=f"map_view_{many}", label_visibility="collapsed")
+        (often_map if view == MAP_VIEWS[0] else quake_map)(df)
 
 # ------------------------------------------------------------------ detail tabs
 AXES = dict(plot_bgcolor="white", margin=dict(l=0, r=0, t=10, b=0))
@@ -277,8 +322,10 @@ with tab_trend:
         for part, (colour, name) in (TREND_PARTS if mixed else {"count": (BAR_COLOUR, "Gempa")}).items():
             bars.add_bar(x=monthly["month"], y=monthly[part], name=name, marker=dict(color=colour, line_width=0),
                          customdata=tips, hovertemplate="%{customdata}<extra></extra>")
+        ticks, names = d.month_ticks(monthly)
         bars.update_layout(**AXES, height=300, barmode="stack", bargap=0.15, showlegend=False,
-                           xaxis=dict(title=None, showgrid=False, color=INK_2, ticklabelstandoff=6),
+                           xaxis=dict(title=None, showgrid=False, color=INK_2, ticklabelstandoff=6,
+                                      tickvals=ticks, ticktext=names),
                            yaxis=dict(title="Gempa per bulan", gridcolor=GRID, color=INK_2, rangemode="tozero",
                                       dtick=whole_steps(monthly["count"].max())))
         if mixed:
@@ -291,15 +338,20 @@ with tab_trend:
                                     showarrow=False, text="Des 2026: data BMKG mulai ikut dihitung", font_color=INK_2)
                 bars.update_layout(margin_t=26)
         show(bars)
-        st.caption("Lonjakan biasanya berasal dari rentetan gempa susulan setelah satu gempa besar, "
-                   "misalnya Lombok (Agustus 2018) dan Palu (September 2018)."
+        st.caption("Lonjakan biasanya berasal dari rentetan gempa susulan setelah satu gempa besar"
+                   + (", misalnya Lombok (Agustus 2018) dan Palu (September 2018)." if everything else ".")
                    + (" Bagian oranye hanya tercatat BMKG, yang juga mencatat gempa kecil. Datanya baru dikumpulkan "
                       "sejak Desember 2026, jadi untuk membandingkan antar tahun lihat bagian biru saja." if mixed
                       else " Data BMKG baru dikumpulkan sejak Desember 2026." if source == "BMKG" else ""))
+        with st.expander("Angka per bulan"):
+            columns = {"label": "Bulan", "count": "Jumlah gempa"}
+            columns |= {"usgs": "Tercatat USGS", "only_bmkg": "Hanya tercatat BMKG"} if mixed else {}
+            st.dataframe(monthly[::-1][list(columns)].rename(columns=columns).style.format(thousands="."),
+                         width="stretch", hide_index=True)
     # Optional animation (design doc idea 10): only built when asked for, never plays by itself.
     # Plotly only adds play controls with two or more frames, so one month (or none) gets no animation.
     enough = pd.to_datetime(df["event_date_wib"]).dt.to_period("M").nunique() >= 2
-    if st.toggle(":material/play_circle: Tampilkan peta animasi per bulan", disabled=not enough,
+    if st.toggle("Tampilkan peta animasi per bulan", disabled=not enough,
                  help="Peta diputar bulan demi bulan. Tekan ▶ di bawah peta." if enough
                  else "Animasi butuh gempa di paling sedikit dua bulan; perlebar filter."):
         frames = df.assign(
@@ -307,13 +359,14 @@ with tab_trend:
             ukuran=((df["magnitude"] - 2).clip(lower=0.5) ** 2).fillna(0.25),
             depth_class=df["depth_class"].fillna("tidak diketahui"),
         ).sort_values("event_time_utc")
+        depth_legend(frames)
         frames["label"] = frames["bulan"].map(lambda m: f"{d.MONTHS[int(m[5:]) - 1]} {m[:4]}")
         # An empty row per month and depth class: a class missing from a month would keep last month's dots.
-        every = pd.MultiIndex.from_product([frames["label"].unique(), d.DEPTH_ORDER], names=["label", "depth_class"])
+        every = pd.MultiIndex.from_product([frames["label"].unique(), DRAWN], names=["label", "depth_class"])
         frames = pd.concat([frames, every.to_frame(index=False).assign(ukuran=0.25)])
         anim = px.scatter_map(
             frames, lat="lat", lon="lon", color="depth_class", size="ukuran", size_max=11, animation_frame="label",
-            category_orders={"depth_class": d.DEPTH_ORDER}, color_discrete_map=DEPTH_COLOURS, hover_data={
+            category_orders={"depth_class": DRAWN}, color_discrete_map=DEPTH_COLOURS, hover_data={
                 "ukuran": False, "lat": False, "lon": False, "label": False, "depth_class": False},
             map_style="carto-positron", opacity=0.75, height=460,
         )
@@ -321,7 +374,8 @@ with tab_trend:
         anim.layout.updatemenus[0].buttons[0].args[1]["frame"]["duration"] = 300  # ms per month
         anim.layout.sliders[0].currentvalue.prefix = ""
         show(anim)
-        st.caption("Setiap langkah = satu bulan. Perhatikan Agustus 2018 (Lombok) dan September 2018 (Palu)."
+        st.caption("Setiap langkah = satu bulan; bulan tanpa gempa dilewati."
+                   + (" Perhatikan Agustus 2018 (Lombok) dan September 2018 (Palu)." if everything else "")
                    + (" Sejak Desember 2026 titiknya lebih banyak karena data BMKG ikut masuk." if mixed else ""))
 
 with tab_prov:
@@ -334,17 +388,22 @@ with tab_prov:
         map_col2, rank_col = st.columns([3, 2])
         most = counts["gempa"].max()
         with map_col2:
+            # Colour by square root: Maluku has thousands of quakes, a province in Kalimantan a handful. On an even
+            # scale all but the busiest few would look the same.
             choro = px.choropleth_map(
                 counts, geojson=snap["provinces"], locations="province_iso", featureidkey="properties.iso",
-                color="gempa", hover_name="province_name", color_continuous_scale=SEQUENTIAL, range_color=[0, most],
+                color=counts["gempa"] ** 0.5, custom_data=["province_name", "gempa", "m5"],
+                color_continuous_scale=SEQUENTIAL, range_color=[0, most ** 0.5],
                 map_style="carto-positron", center={"lat": -2.5, "lon": 118}, zoom=PROVINCE_ZOOM, opacity=0.85,
                 height=420,
             )
-            choro.update_traces(hovertemplate="<b>%{hovertext}</b><br>%{z:,} gempa<extra></extra>",
+            choro.update_traces(hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]:,} gempa, "
+                                              "%{customdata[2]:,} di antaranya magnitudo 5 ke atas<extra></extra>",
                                 marker_line_color="white", marker_line_width=0.5)
+            marks = sorted({0, int(most) // 4, int(most)})
             choro.update_layout(margin=dict(l=0, r=0, t=0, b=0), coloraxis_colorbar=dict(
-                title="Gempa", orientation="h", y=0, yanchor="top", thickness=10, len=0.9, tickformat=",d",
-                dtick=whole_steps(most)))
+                title="Gempa", orientation="h", y=0, yanchor="top", thickness=10, len=0.9,
+                tickvals=[n ** 0.5 for n in marks], ticktext=[d.fmt_int(n) for n in marks]))
             show(choro)
         with rank_col:
             top = counts.head(10).iloc[::-1]
@@ -366,28 +425,31 @@ with tab_src:
     s1, s2, s3 = st.columns(3)
     s1.metric("Tercatat di keduanya", d.fmt_int(cmp["both"]), border=True)
     s2.metric("Hanya USGS", d.fmt_int(cmp["usgs_only"]), border=True)
-    s3.metric("Hanya BMKG", d.fmt_int(cmp["bmkg_only"]), border=True,
-              help="Kebanyakan gempa kecil (di bawah sekitar magnitudo 4): BMKG mencatatnya, USGS tidak.")
-    if cmp["both"]:
-        pairs = cmp["pairs"].assign(lokasi=cmp["pairs"].apply(d.location_label, axis=1),
-                                    waktu=cmp["pairs"]["event_time_utc"].map(d.wib_time))
-        scatter = px.scatter(pairs, x="usgs_magnitude", y="bmkg_magnitude", custom_data=["lokasi", "waktu"],
-                             height=380)
-        lo, hi = pairs[["usgs_magnitude", "bmkg_magnitude"]].min().min() - 0.2, \
-            pairs[["usgs_magnitude", "bmkg_magnitude"]].max().max() + 0.2
+    s3.metric("Hanya BMKG", d.fmt_int(cmp["bmkg_only"]), border=True, help=None if (min_mag or 0) >= 4 else
+              "Kebanyakan gempa kecil (di bawah sekitar magnitudo 4): BMKG mencatatnya, USGS tidak.")
+    if len(cmp["pairs"]):
+        # Quakes with the same two numbers share one dot, larger with more quakes; pointing at it lists them.
+        spots = cmp["pairs"].assign(
+            gempa=cmp["pairs"].apply(lambda q: f"{d.city_label(q)}, {d.wib_time(q['event_time_utc'])}", axis=1)
+        ).groupby(["usgs_magnitude", "bmkg_magnitude"], as_index=False).agg(
+            gempa=("gempa", "<br>".join), banyak=("gempa", "size"))
+        numbers = spots[["usgs_magnitude", "bmkg_magnitude"]]
+        lo, hi = numbers.min().min() - 0.2, numbers.max().max() + 0.2
+        scatter = px.scatter(spots, x="usgs_magnitude", y="bmkg_magnitude", custom_data=["gempa"], height=380)
         scatter.add_shape(type="line", x0=lo, y0=lo, x1=hi, y1=hi, line=dict(color="#c2c2c2", dash="dash"))
-        scatter.update_traces(marker=dict(color=BAR_COLOUR, size=10, line=dict(color="white", width=2)),
-                              hovertemplate="%{customdata[0]}<br>%{customdata[1]}<br>"
-                                            "USGS %{x} · BMKG %{y}<extra></extra>")
+        scatter.update_traces(marker=dict(color=BAR_COLOUR, size=10 * spots["banyak"] ** 0.5, opacity=1,
+                                          line=dict(color="white", width=2)),
+                              hovertemplate="<b>USGS %{x} · BMKG %{y}</b><br>%{customdata[0]}<extra></extra>")
         scatter.update_layout(**AXES, xaxis=dict(title="Magnitudo menurut USGS", gridcolor=GRID, range=[lo, hi]),
                               yaxis=dict(title="Magnitudo menurut BMKG", gridcolor=GRID, range=[lo, hi]))
         show(scatter)
         st.caption(f"Garis putus-putus = kedua lembaga memberi angka yang sama. Titik di atas garis berarti BMKG "
-                   f"memberi angka lebih tinggi; rata-rata selisihnya {d.fmt_mag(cmp['mean_diff'])}. "
-                   f"Ini baru {cmp['both']} pasangan, karena BMKG hanya menyimpan gempa terbaru dan riwayatnya kita "
-                   f"kumpulkan sendiri sejak Desember 2026. Jenis magnitudonya juga bisa berbeda.")
+                   f"memberi angka lebih tinggi. Titik yang lebih besar = beberapa gempa dengan angka yang sama. "
+                   f"Rata-rata angka BMKG dikurangi angka USGS: {d.fmt_mag(cmp['mean_diff'])}. "
+                   f"Ini baru {len(cmp['pairs'])} pasangan: data terbuka BMKG hanya memuat gempa terbaru, jadi "
+                   f"riwayatnya dikumpulkan sendiri sejak Desember 2026. Jenis magnitudonya juga bisa berbeda.")
     else:
-        st.info("Belum ada gempa yang tercatat di kedua sumber dalam filter ini.")
+        st.info("Belum ada gempa yang punya magnitudo dari kedua sumber dalam filter ini.")
 
 with tab_list:
     if df.empty:
@@ -405,17 +467,18 @@ def health_panel():
     if status is None:
         st.warning("Database tidak bisa dihubungi; status dicoba lagi setiap menit.", icon=":material/help:")
         return
-    parts = {"bmkg": ("Snapshot BMKG", "setiap 10 menit"), "usgs": ("Pemeriksaan USGS", "setiap jam"),
-             "published": ("Publikasi data teruji", "begitu ada data BMKG baru, dan setiap jam, setelah semua tes "
-                                                    "penghalang lolos")}
+    parts = {"bmkg": ("Pemeriksaan BMKG", "setiap 10 menit"), "usgs": ("Pemeriksaan USGS", "setiap jam"),
+             "published": ("Publikasi data teruji", "paling lambat setiap jam")}
     h1, h2, h3 = st.columns(3)
     for col, (part, (name, schedule)) in zip((h1, h2, h3), parts.items(), strict=True):
-        when = d.wib_time(status[part]) if status[part] else "belum pernah"
+        when = f"{d.wib_time(status[part])} ({d.ago(status[part])})" if status[part] else "belum pernah"
         state = d.overall_freshness(status, parts=d.PUBLISHING if part == "published" else (part,))
         waiting = (f"Data BMKG dari {d.wib_time(status['unpublished'])} belum terbit. "
                    if part == "published" and status["unpublished"] else "")
         with col:
-            status_tile(name, state, f"{waiting}Terakhir: {when} ({d.ago(status[part])}). Jadwal: {schedule}.")
+            status_tile(name, state, f"{waiting}Terakhir: {when}. Jadwal: {schedule}.")
+    st.caption("Hijau: sesuai jadwal. Kuning: terlambat, bisa pulih sendiri. Merah: berhenti. "
+               "Data baru terbit hanya kalau semua tes wajib lolos.")
     if info:
         st.success(f"Data yang tampil berasal dari build dbt ini: {info['models']} model dibangun, "
                    f"{info['tests_passed']} tes kualitas lolos"
@@ -433,7 +496,8 @@ with tab_health:
         "- USGS jarang mencatat gempa kecil (di bawah sekitar magnitudo 4) di Indonesia.\n"
         "- Peta provinsi memakai 34 provinsi (batas 2017).\n"
         "- \"Dirasakan\" berarti ada laporan dari warga; tidak ada laporan bukan berarti tidak terasa.\n"
-        "- Gempa di laut diberi provinsi daratan terdekat (sampai 370 km)."
+        "- Gempa di laut diberi provinsi daratan terdekat (sampai 370 km), kecuali kalau negara tetangga lebih dekat.\n"
+        "- \"Kota terdekat\" adalah ibu kota kabupaten atau kota di Indonesia; jaraknya garis lurus ke pusat gempa."
     )
 
 st.divider()
@@ -443,8 +507,8 @@ st.caption(
 st.caption(
     "Data: USGS Earthquake Hazards Program (FDSN) dan BMKG (Data Terbuka BMKG dan katalog InaTEWS). "
     "Peta: geoBoundaries (© kontributor OpenStreetMap, ODbL), Natural Earth, latar peta © CARTO. "
-    f"Data di dashboard ini lolos semua tes penghalang dbt (tes peringatan dilaporkan di tab Kesehatan data); "
+    "Letak kota: GeoNames (CC BY 4.0). "
+    f"Data di dashboard ini lolos semua tes wajib dbt (tes peringatan dilaporkan di tab Kesehatan data); "
     f"versi yang tampil dipublikasikan "
-    f"{d.wib_time(snap['build']['published_at']) if snap['build'] else '–'}. "
-    f"Halaman dibuka {d.wib_time(datetime.now(UTC))}."
+    f"{d.wib_time(snap['build']['published_at']) if snap['build'] else '–'}."
 )

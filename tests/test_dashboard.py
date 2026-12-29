@@ -25,6 +25,11 @@ def quakes():
     df["event_date_wib"] = df["event_time_utc"].dt.tz_convert(d.WIB).dt.date
     df["primary_source"] = df["in_bmkg"].map({True: "BMKG", False: "USGS"})
     df["magnitude_type"] = df["in_bmkg"].map({True: None, False: "mww"})
+    df["usgs_magnitude"] = df["magnitude"].where(df["in_usgs"])
+    df["bmkg_magnitude"] = df["magnitude"].where(df["in_bmkg"])
+    df["nearest_city"] = ["Tanjung", "Donggala", "Ruteng", "Tahuna", "Mentok"]
+    df["nearest_city_km"] = [12.4, 0.3, 42.6, 280.0, 1200.0]
+    df["nearest_city_direction"] = ["timur laut", "utara", "barat daya", "timur laut", "barat"]
     return df
 
 
@@ -51,6 +56,10 @@ def test_labels_never_say_sr_and_name_the_place_in_indonesian():
     df = quakes().set_index("earthquake_id")
     assert d.magnitude_label(df.loc["c"]) == "Magnitudo 3,8 (BMKG)"
     assert d.magnitude_label(df.loc["d"]) == "Magnitudo 4,9 (USGS, mww)"
+    both = {**df.loc["c"], "in_usgs": True, "usgs_magnitude": 4.1}
+    assert d.magnitude_label(both) == "Magnitudo 3,8 (BMKG; USGS\u00a04,1)"
+    assert d.magnitude_label({**df.loc["d"], "magnitude_type": None}) == "Magnitudo 4,9 (USGS)"
+    assert [d.city_label(df.loc[i]) for i in "bc"] == ["di sekitar Donggala", "43 km barat daya Ruteng"]  # never "0 km"
     assert [d.location_label(df.loc[i]) for i in "acde"] == [
         "Nusa Tenggara Barat", "Laut, dekat Nusa Tenggara Timur", "Filipina", "Laut lepas"]
 
@@ -64,6 +73,60 @@ def test_filters():
     assert set(d.filter_quakes(df, *all_time, 0, ["Sulawesi"])["earthquake_id"]) == {"b"}
     assert set(d.filter_quakes(df, *all_time, 0, [d.OUTSIDE_PROVINCES])["earthquake_id"]) == {"d", "e"}
     assert set(d.filter_quakes(df, *all_time, 0, source="BMKG")["earthquake_id"]) == {"c"}
+
+
+def test_active_filters_in_words():
+    whole = (date(2016, 1, 1), date(2026, 12, 30))
+    assert d.filter_note(whole, whole, None, [], "Semua") == ""
+    assert d.filter_note((date(2018, 8, 1), date(2018, 9, 30)), whole, 5.0, ["Sulawesi", "Papua"], "USGS") == (
+        "1 Agu 2018 sampai 30 Sep 2018 · magnitudo 5,0 ke atas · Sulawesi · Papua · tercatat oleh USGS")
+
+
+def test_squares_count_the_quakes_and_name_the_strongest():
+    df = pd.concat([quakes().iloc[[0]]] * 5, ignore_index=True).assign(
+        lat=[-8.3, -8.01, -8.5, -8.3, 0.2], lon=[116.4, 116.01, 116.49, 116.6, -179.9],
+        magnitude=[4.0, 6.9, float("nan"), 5.0, 5.0])
+    squares = d.squares(df).set_index(["south", "west"])
+    # The first three lie in one square (its corner -8.5, 116.0 belongs to it), the last one west of the date line.
+    assert squares["gempa"].to_dict() == {(-8.5, 116.0): 3, (-8.5, 116.5): 1, (0.0, -180.0): 1}
+    assert squares.loc[(-8.5, 116.0), "magnitude"] == 6.9
+    shapes = d.square_shapes(squares.reset_index())["coordinates"]
+    assert len(shapes) == 3
+    assert shapes[0] == [[[116.0, -8.5], [116.5, -8.5], [116.5, -8.0], [116.0, -8.0], [116.0, -8.5]]]
+
+
+def test_class_of_a_square_follows_its_number_of_quakes():
+    one = quakes().iloc[[0]].assign(lat=-8.3, lon=116.4)
+    classes = [d.squares(pd.concat([one] * n))["kelas"].item() for n in (1, 4, 5, 19, 20, 49, 50, 99, 100, 250)]
+    assert classes == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4] and len(d.SQUARE_CLASSES) == 5
+
+
+@pytest.mark.parametrize(("start", "end", "expected"), [
+    (date(2016, 1, 1), date(2026, 12, 30), ["2016", "2018", "2020", "2022", "2024", "2026"]),
+    (date(2024, 6, 1), date(2026, 12, 30), ["2025", "2026"]),
+    (date(2026, 1, 1), date(2026, 12, 30), ["Jan 2026", "Mar 2026", "Mei 2026", "Jul 2026", "Sep 2026", "Nov 2026"]),
+    (date(2026, 12, 1), date(2026, 12, 30), ["Des 2026"])])
+def test_axis_of_the_monthly_chart_is_in_indonesian(start, end, expected):
+    ticks, names = d.month_ticks(d.monthly_counts(quakes(), start, end))
+    assert names == expected and len(ticks) == len(names)
+
+
+def test_comparison_needs_both_magnitudes():
+    df = quakes().assign(in_usgs=True, in_bmkg=True, usgs_magnitude=[5.0] + [None] * 4, bmkg_magnitude=5.4)
+    found = d.source_comparison(df)
+    assert (found["both"], len(found["pairs"])) == (5, 1) and found["mean_diff"] == pytest.approx(0.4)
+    assert d.source_comparison(df[1:])["mean_diff"] is None
+
+
+def test_list_leaves_out_only_the_last_columns_when_they_are_empty():
+    df = quakes().assign(depth_km=10.0, felt_description=None, tsunami_potential=None)
+    table = d.latest_table(df, 2)
+    assert table.to_dict("records")[0] == {
+        "Waktu (WIB)": "16 Des 2026, 07.47", "Magnitudo": "3,8", "Kota terdekat": "43 km barat daya Ruteng",
+        "Wilayah": "Laut, dekat Nusa Tenggara Timur", "Kedalaman": "10 km", "Magnitudo menurut": "BMKG",
+        "Dirasakan": "ya"}
+    table = d.latest_table(df[df["earthquake_id"] == "d"].assign(magnitude=float("nan")))
+    assert "Dirasakan" not in table and table["Magnitudo"].tolist() == ["–"]
 
 
 def test_date_filter_uses_the_wib_date():
@@ -152,7 +215,7 @@ def test_unknown_magnitude_and_depth_still_show():
     assert len(d.filter_quakes(df, *all_time, None)) == 5  # "semua" keeps unknown and negative magnitudes
     assert len(d.filter_quakes(df, *all_time, 5)) == 1
     assert d.magnitude_label(df.loc[0]) == "Magnitudo tidak diketahui" and d.fmt_mag(float("nan")) == "–"
-    assert [d.fmt_depth(x) for x in (33.4, float("nan"), None)] == ["33 km", "tidak diketahui", "tidak diketahui"]
+    assert [d.fmt_depth(x) for x in (69.8, float("nan"), None)] == ["69 km", "tidak diketahui", "tidak diketahui"]
 
 
 def test_monthly_counts_cover_the_selected_period():
