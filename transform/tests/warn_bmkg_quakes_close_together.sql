@@ -18,14 +18,20 @@ where not (a.feeds = 'inatews' and b.feeds = 'inatews')
 
 union all
 
--- 2. A feed quake without a twin, a day after the quake and in the time the catalogue covers. The catalogue had every
---    feed quake so far (33 of 33), so BMKG has withdrawn this one, or revised it so much that it is no longer
---    recognised and has a second row with the new numbers.
-select b.bmkg_event_id, null as close_to
-from {{ ref('int_bmkg__events') }} as b
-cross join (
-    select min(event_time_utc) as first_quake, max(captured_at_utc) as last_snapshot
-    from {{ ref('stg_inatews__events') }}
-) as catalogue
-where b.inatews_event_id is null
-  and b.event_time_utc between catalogue.first_quake and catalogue.last_snapshot - interval '1 day'
+-- 2. A feed quake that the catalogue does not list, although a day after the quake it still listed an older one. The
+--    catalogue had every feed quake so far (33 of 33), so BMKG has withdrawn this one (then it is left out), or
+--    revised it so much that it is no longer recognised and has a second row with the new numbers.
+select distinct 'bmkg-' || to_char(f.event_time_utc at time zone 'UTC', 'YYYYMMDD"T"HH24MISS'), null
+from {{ ref('stg_bmkg__events') }} as f
+where exists (
+    select 1 from {{ ref('stg_inatews__events') }} as i
+    where i.event_time_utc < f.event_time_utc and i.captured_at_utc > f.event_time_utc + interval '1 day'
+)
+and not exists (
+    select 1 from {{ ref('stg_inatews__events') }} as i
+    where not i.withdrawn
+      and i.event_time_utc between f.event_time_utc - make_interval(secs => {{ var('match_max_seconds') }})
+                               and f.event_time_utc + make_interval(secs => {{ var('match_max_seconds') }})
+      and st_dwithin(st_makepoint(i.lon, i.lat)::geography, st_makepoint(f.lon, f.lat)::geography,
+                     {{ var('match_max_km') }} * 1000)
+)

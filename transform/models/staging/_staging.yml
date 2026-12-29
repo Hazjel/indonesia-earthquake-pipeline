@@ -25,13 +25,14 @@ models:
 
   - name: stg_inatews__events
     description: >
-      One row per quake in BMKG's InaTEWS catalogue (confirmed quakes, small ones included),
-      without the quakes BMKG has withdrawn.
+      One row per quake in BMKG's InaTEWS catalogue (confirmed quakes, small ones included).
     columns:
       - name: inatews_event_id
         data_tests: [unique, not_null]
       - name: event_time_utc
         data_tests: [not_null]
+      - name: withdrawn
+        description: BMKG took the quake out of the catalogue again; int_bmkg__events leaves it out.
 
   - name: stg_geo__provinces
     columns:

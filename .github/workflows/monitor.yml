@@ -14,10 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # /status: dashboard/server.py. The retries outlast a restart of the dashboard. Only {"ok": true} passes: no
-      # answer, an answer that is not the expected JSON and "ok": false (a part has stopped) all fail in jq.
+      # /status: dashboard/server.py. The retries outlast a restart of the dashboard. curl fails on an error
+      # status (503: a part has stopped, see "parts") and when the answer breaks off; jq accepts only one JSON object
+      # with "ok": true.
       - name: Ask the dashboard how the pipeline is doing
         run: |
           curl --silent --show-error --fail-with-body --max-time 30 --retry 3 --retry-delay 60 --retry-all-errors \
-            --output status.json https://gempa.tail03faae.ts.net/status || echo "no healthy answer from the dashboard"
-          jq --null-input --exit-status 'input | .parts // ., .ok == true' status.json
+            --output status.json https://gempa.tail03faae.ts.net/status || { cat status.json; exit 1; }
+          jq --slurp --exit-status '.[0], (length == 1 and .[0].ok == true)' status.json

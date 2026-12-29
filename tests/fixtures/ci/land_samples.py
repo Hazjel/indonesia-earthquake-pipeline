@@ -1,4 +1,4 @@
-"""Put the small sample files into a landing zone, as if they had just been fetched, one a second (used by CI).
+"""Put the small sample files into a landing zone, as if they had been fetched one an hour (used by CI).
 
     uv run python tests/fixtures/ci/land_samples.py <data dir>
     QUAKE_DATA_DIR=<data dir> uv run quake reload && uv run quake transform
@@ -26,13 +26,14 @@ SAMPLES = [
     # Normal events at the sources that must not stop the build (made-up copies of sample quakes). USGS gives one
     # quake a new preferred id twice, and merges another into an event without a later update time; BMKG's M5+ feed
     # lists a quake outside the project area (Mindanao), and one just inside it that the catalogue's newer position
-    # puts outside. That later snapshot of the catalogue also misses one of the six quakes: BMKG has withdrawn it.
+    # puts outside. That later snapshot of the catalogue also misses two of the six quakes, one of them listed by two
+    # feeds: BMKG has withdrawn them.
     ("usgs", "update", FIXTURES / "ci" / "usgs_changed_id.json"),
     ("bmkg", "gempaterkini", FIXTURES / "ci" / "bmkg_gempaterkini_outside_area.json"),
     ("inatews", "live30event", FIXTURES / "ci" / "inatews_later_snapshot.xml"),
 ]
 
 if __name__ == "__main__":
-    data_dir, start = Path(sys.argv[1]), datetime.now(UTC)
+    data_dir, start = Path(sys.argv[1]), datetime.now(UTC) - timedelta(hours=len(SAMPLES))
     for i, (source, name, path) in enumerate(SAMPLES):
-        print(raw.land(data_dir, source, name, path.read_bytes(), start + timedelta(seconds=i), path.suffix))
+        print(raw.land(data_dir, source, name, path.read_bytes(), start + timedelta(hours=i), path.suffix))
