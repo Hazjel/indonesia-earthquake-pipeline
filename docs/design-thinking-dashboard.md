@@ -220,4 +220,6 @@ Dua agen AI diminta menilai situs publik di laptop (1440×900), tablet (820×118
 | Titik bulan sebelumnya tertinggal di peta animasi | Bulan tanpa gempa di salah satu kelas kedalaman | Setiap bulan memuat semua kelas kedalaman |
 | Tidak ada nama pembuat, tautan ke kode, atau judul saat tautan dibagikan | Selalu | Nama dan tautan di kepala halaman, cara kerja di kaki halaman, judul dan gambar pratinjau tautan |
 
+![Tablet dan HP setelah perbaikan](img/dashboard-tablet-hp.png)
+
 Dicek ulang di ketiga ukuran layar. Empat tes di `tests/test_dashboard_page.py` menjalankan halaman ini dengan Streamlit AppTest di CI: angka dan nama pembuat, filter tanpa hasil, wilayah di luar provinsi, dan animasi.
