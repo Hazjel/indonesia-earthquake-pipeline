@@ -19,7 +19,7 @@ finds the lock taken waits (it logs that it is waiting) instead of reading half-
 
 catchup=False everywhere: the USGS ingestion keeps its own checkpoints, so one run after an outage
 already fetches everything USGS changed meanwhile; replaying every skipped hourly slot would only repeat
-that work. (BMKG can't be caught up at all: a run only sees the ~15 quakes BMKG lists at that moment.)
+that work. (BMKG can't be asked about the past: a run sees only what BMKG lists at that moment.)
 """
 
 from datetime import UTC, datetime, timedelta

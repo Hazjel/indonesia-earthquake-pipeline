@@ -227,3 +227,23 @@ Dua agen AI diminta menilai situs publik di laptop (1440×900), tablet (820×118
 ![Tablet dan HP setelah perbaikan](img/dashboard-tablet-hp.png)
 
 Dicek ulang di ketiga ukuran layar. Enam tes di `tests/test_dashboard_page.py` menjalankan halaman ini dengan Streamlit AppTest di CI: angka dan nama pembuat, data yang belum tampil, gempa yang hanya tercatat BMKG, filter tanpa hasil, wilayah di luar provinsi, dan animasi.
+
+#### Poin-poin kecil dari penilaian yang sama (30 Des 2026)
+
+| Masalah | Kapan terjadi | Perbaikan |
+|---|---|---|
+| "Di mana paling sering?" tidak benar-benar terjawab: 24 ribu titik saling menutupi | Tanpa filter | Peta dibuka dengan kotak-kotak setengah derajat (sekitar 55 km): makin gelap = makin sering. Tombol "Setiap gempa" menampilkan titiknya; dengan paling banyak 1.000 gempa, titik langsung tampil. Kotak tersibuk juga disebut dengan kata-kata, untuk yang tidak bisa mengarahkan kursor |
+| Gempa dangkal, yang paling terasa, justru paling pucat dan tertutup gempa yang lebih dalam | Peta titik dan animasi | Urutan warna dibalik (gelap = dangkal), dan gempa dangkal digambar paling atas. Kontrasnya terhadap laut naik dari 1,25:1 ke 4,6:1, dihitung termasuk transparansi titiknya. Uji warna sebelumnya memakai warna tanpa transparansi |
+| "Laut, dekat Maluku" tidak memberi tahu seberapa dekat | Selalu | Jarak dan arah dari kota terdekat, misalnya "59 km selatan Masohi". Data kota yang dulu membuat ide 11 ditunda sekarang ada; pencarian "dekat kota saya" sendiri belum dibuat |
+| Angka terbaca seperti angka semua gempa, padahal filter aktif | HP, karena panel filter tertutup | Baris "Filter aktif: …" di bawah judul |
+| Dengan filter USGS, angka yang tampil bisa angka BMKG | Gempa yang tercatat di keduanya | Kedua angka disebut: "BMKG; USGS 5,1" |
+| Hampir semua provinsi berwarna sama | Peta provinsi, karena Maluku punya ribuan gempa dan Kalimantan hanya sedikit | Skala warna akar kuadrat, dengan angka di skalanya |
+| 82 gempa terlihat hanya sebagai 59 titik | Grafik BMKG vs USGS | Titik lebih besar kalau beberapa gempa punya pasangan angka yang sama |
+| Nama bulan berbahasa Inggris, dan angka per bulan hanya terbaca dengan kursor | Grafik tren | Nama bulan Indonesia, dan tabel "Angka per bulan" di bawah grafik |
+| Lombok dan Palu disebut sebagai contoh walaupun tidak ada di grafik | Dengan filter | Hanya disebut kalau semua gempa tampil |
+| Arti hijau, kuning, dan merah hanya muncul saat kursor diarahkan | HP dan papan ketik | Ditulis di tab Kesehatan data |
+| Tulisan biru pada pengaturan filter agak pucat (3,6–4,1:1) | Selalu | Biru yang lebih tua, minimal 6:1 |
+
+Yang belum bisa diperbaiki: pembaca layar membacakan tombol "Filter" sebagai "Expand sidebar", nama bawaan Streamlit yang tidak bisa diganti lewat pengaturan.
+
+Dicek ulang di laptop (1440×900 dan 1280×800), tablet, dan HP, juga dengan papan ketik. Dua tes baru di `tests/test_dashboard_page.py` menjaga kedua tampilan peta dan baris filter aktif.
