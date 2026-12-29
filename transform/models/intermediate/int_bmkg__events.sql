@@ -17,8 +17,9 @@
 --    can differ from the first number, the one in the news (quake of 18 Dec 2026: 6.8 in the feeds, later 6.3).
 --    Known limit: if BMKG moved a quake beyond the matching limits, it would no longer be a twin and have two rows;
 --    tests/warn_bmkg_quakes_close_together.sql reports a feed quake without a twin.
---    A quake that BMKG withdrew from the catalogue is left out, even if a feed lists it: feeds are not corrected. When
---    BMKG only replaced the id, the feed quake becomes the twin of the new one. If USGS has the quake, its row stays.
+--    A quake that BMKG withdrew from the catalogue is left out, even if a feed lists it: feeds are not corrected. So
+--    withdrawn entries are matched like all others, or a neighbour in the catalogue could take their place. If USGS has
+--    the quake, its row stays. (Had BMKG only replaced the id, the new entry gets a row without the feed's text.)
 --    InaTEWS also lists quakes far from Indonesia. Twins are matched first, on the whole catalogue (a twin just
 --    across the border still belongs to its feed quake); of the rest, only the project area is kept.
 --    Their id gets the prefix "inatews-", so it can never equal an id of the
@@ -67,7 +68,6 @@ twin_candidates as (
     select
         o.bmkg_event_id,
         i.inatews_event_id,
-        i.withdrawn,
         abs(extract(epoch from i.event_time_utc - o.event_time_utc))                     as time_diff_s,
         st_distance(st_makepoint(o.lon, o.lat)::geography, st_makepoint(i.lon, i.lat)::geography) as distance_m
     from open_feeds as o
@@ -83,8 +83,7 @@ twins as (
     from (
         select
             *,
-            row_number() over (partition by bmkg_event_id
-                               order by withdrawn, time_diff_s, distance_m, inatews_event_id) as rank_for_feed,
+            row_number() over (partition by bmkg_event_id order by time_diff_s, distance_m, inatews_event_id) as rank_for_feed,
             row_number() over (partition by inatews_event_id order by time_diff_s, distance_m, bmkg_event_id) as rank_for_inatews
         from twin_candidates
     ) as ranked

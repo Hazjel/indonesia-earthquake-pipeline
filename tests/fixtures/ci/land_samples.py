@@ -26,8 +26,8 @@ SAMPLES = [
     # Normal events at the sources that must not stop the build (made-up copies of sample quakes). USGS gives one
     # quake a new preferred id twice, and merges another into an event without a later update time; BMKG's M5+ feed
     # lists a quake outside the project area (Mindanao), and one just inside it that the catalogue's newer position
-    # puts outside. That later snapshot of the catalogue also misses two of the six quakes, one of them listed by two
-    # feeds: BMKG has withdrawn them.
+    # puts outside. That later snapshot of the catalogue also misses two of the six quakes: BMKG has withdrawn them.
+    # One of them is in two feeds, and has a neighbour (43 s, 134 km) that must not take its place.
     ("usgs", "update", FIXTURES / "ci" / "usgs_changed_id.json"),
     ("bmkg", "gempaterkini", FIXTURES / "ci" / "bmkg_gempaterkini_outside_area.json"),
     ("inatews", "live30event", FIXTURES / "ci" / "inatews_later_snapshot.xml"),

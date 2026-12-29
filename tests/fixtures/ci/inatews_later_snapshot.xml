@@ -45,6 +45,17 @@
   <area>Mindanao, Philippines</area>
  </gempa>
  <gempa>
+  <eventid>bmg2026near</eventid>
+  <status>confirmed</status>
+  <waktu>2026/12/16  00:48:10.100</waktu>
+  <lintang>-7.14</lintang>
+  <bujur>120.40</bujur>
+  <dalam>12</dalam>
+  <mag>3.1</mag>
+  <fokal>undetermined</fokal>
+  <area>Flores Sea</area>
+ </gempa>
+ <gempa>
   <eventid>bmg2026yhfa</eventid>
   <status>confirmed</status>
   <waktu>2026/12/12  11:20:40.464</waktu>
