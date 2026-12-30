@@ -2,6 +2,8 @@ name: Monitor
 
 # Is the live dashboard up, and does the pipeline behind it still deliver? Asked from outside the server, so a server
 # that is down is noticed too. When a run fails, GitHub e-mails whoever last changed the schedule below.
+# This is the second check: GitHub hardly runs the schedule (one of the first 13 planned runs took place), so
+# UptimeRobot asks /status every 5 minutes. Only this one asks through every public address.
 on:
   schedule:
     - cron: "23 * * * *"  # not on the hour, when GitHub is busiest and may skip runs
