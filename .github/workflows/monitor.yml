@@ -6,6 +6,10 @@ on:
   schedule:
     - cron: "23 * * * *"  # not on the hour, when GitHub is busiest and may skip runs
   workflow_dispatch:
+    inputs:
+      test_alarm:
+        description: Fail on purpose, to see whether GitHub's e-mail arrives
+        type: boolean
 
 permissions: {}
 
@@ -45,3 +49,7 @@ jobs:
             fi
           done
           exit $silent
+
+      - name: Fail on purpose
+        if: inputs.test_alarm
+        run: exit 1
