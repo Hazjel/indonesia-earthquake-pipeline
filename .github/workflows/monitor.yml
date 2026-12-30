@@ -4,7 +4,7 @@ name: Monitor
 # that is down is noticed too. When a run fails, GitHub e-mails whoever last changed the schedule below.
 on:
   schedule:
-    - cron: "23 */3 * * *"  # not on the hour, when GitHub is busiest and may skip runs
+    - cron: "23 * * * *"  # not on the hour, when GitHub is busiest and may skip runs
   workflow_dispatch:
 
 permissions: {}
