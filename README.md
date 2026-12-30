@@ -12,12 +12,12 @@ An end-to-end ELT pipeline that collects earthquake data around Indonesia from t
 
 | | |
 |---|---|
-| Earthquakes in the warehouse | 24,491 (January 2016 to December 2026) |
+| Earthquakes in the warehouse | 24,506 (January 2016 to December 2026) |
 | dbt | 13 models, 3 seeds, 83 data tests (77 blocking, 6 warnings) |
 | pytest | 167 tests (parsers, idempotency, backfill limits, checkpoints, locking, publishing, database rights, dashboard logic and page) |
 | Schedules | BMKG every 10 min (anything new is published at once), USGS hourly, revisions of all USGS quakes since 2016 weekly |
 
-*Numbers from a build on 29 December 2026.*
+*Numbers from a build on 30 December 2026.*
 
 ## The problem
 
@@ -296,7 +296,7 @@ These two `quake` commands were tested on 29 December 2026 with a real backup an
 - Province borders are the 34 provinces of 2017. The four newer Papua provinces (2022) are counted under Papua or Papua Barat.
 - Quakes at sea are attributed to the nearest land (an Indonesian province or a neighbouring country) within 370 km; that is an attribution rule, not an administrative fact.
 - Airflow runs with LocalExecutor on one machine, and credentials in `docker-compose.yml` are local development defaults, not suitable for a shared server.
-- Alerts can come hours late: the check runs every 3 hours and GitHub may delay it. GitHub also stops scheduled workflows in a public repository after 60 days without activity.
+- Alerts can come hours late: the check is planned every 3 hours, but GitHub starts such runs late or skips them when it is busy (of the first four, one took place). GitHub also stops scheduled workflows in a public repository after 60 days without activity.
 - The backup goes to one laptop that is not always on.
 
 ## Project structure
