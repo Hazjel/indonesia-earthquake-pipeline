@@ -25,7 +25,7 @@ DEPTH_NAMES = {"dangkal": "dangkal (0–69 km)", "menengah": "menengah (70–299
                "tidak diketahui": "tidak diketahui"}
 DRAWN = d.DEPTH_ORDER[::-1]  # the last one lies on top: shallow quakes must not hide under deep ones
 MAP_VIEWS = ["Paling sering", "Setiap gempa"]
-SQUARE_COLOURS = ["#5aa2ee", "#2f83e4", "#1a5db3", "#113f7c", "#071d40"]  # per class of d.SQUARE_CLASSES
+HEXAGON_COLOURS = ["#549be6", "#2b7bdb", "#1a5db3", "#113f7c", "#071d40"]  # per class of d.HEXAGON_CLASSES
 BAR_COLOUR = "#257de0"
 # The bars per month. The blue part compares over all years, the orange part was added in December 2026. Not two
 # blues: on a phone a bar is 2 px wide, and there a light blue is hard to see and a thin dark one looks light.
@@ -93,27 +93,32 @@ def depth_legend(points):
 
 
 def often_map(df):
-    """Where quakes happen most: squares, darker = more quakes. (Thousands of dots hide each other.)
-    The squares are plain map layers: with a choropleth, Plotly does not fit the map to what it shows (see fit_to).
-    An invisible dot in the middle of each square carries its tooltip."""
-    squares = d.squares(df)
-    classes = sorted(squares["kelas"].unique())
+    """Where quakes happen most: hexagons, darker = more quakes. (Thousands of dots hide each other.) They cover the
+    islands, so the coast and the province borders lie on top; a dashed frame shows why they stop in a straight line.
+    All are plain map layers: with a choropleth, Plotly does not fit the map to what it shows (see fit_to).
+    An invisible dot in the middle of each hexagon carries its tooltip."""
+    hexagons = d.hexagons(df)
+    classes = sorted(hexagons["kelas"].unique())
     fig = go.Figure(go.Scattermap(
-        lat=squares["south"] + d.SQUARE / 2, lon=squares["west"] + d.SQUARE / 2, marker_opacity=0,
-        customdata=list(zip(squares["gempa"].map(d.fmt_int), squares.apply(d.magnitude_label, axis=1),
-                            squares["event_time_utc"].map(d.wib_time), squares.apply(d.city_label, axis=1),
+        lat=hexagons["y"], lon=hexagons["x"], marker_opacity=0,
+        customdata=list(zip(hexagons["gempa"].map(d.fmt_int), hexagons.apply(d.magnitude_label, axis=1),
+                            hexagons["event_time_utc"].map(d.wib_time), hexagons.apply(d.city_label, axis=1),
                             strict=True)),
-        hovertemplate="<b>%{customdata[0]} gempa di kotak ini</b><br>Terkuat: %{customdata[1]}<br>%{customdata[2]}<br>"
-                      "%{customdata[3]}<extra></extra>"))
-    fig.update_layout(height=395, map=dict(style="carto-positron", layers=[
-        dict(source=d.square_shapes(squares[squares["kelas"] == i]), type="fill", color=SQUARE_COLOURS[i],
-             opacity=0.9, below="watername_ocean", fill_outlinecolor="rgba(0,0,0,0)") for i in classes]))
+        hovertemplate="<b>%{customdata[0]} gempa di segi enam ini</b><br>Terkuat: %{customdata[1]}<br>"
+                      "%{customdata[2]}<br>%{customdata[3]}<extra></extra>"))
+    layers = [dict(type="fill", source=d.hexagon_shapes(hexagons[hexagons["kelas"] == i]), color=HEXAGON_COLOURS[i],
+                   fill_outlinecolor="rgba(255,255,255,0.35)") for i in classes]
+    layers += [dict(type="line", source=snap["provinces"], color="white", opacity=0.85, line_width=0.75),
+               dict(type="line", source=d.area_frame(), color=INK_2, line=dict(width=1, dash=[3, 3]))]
+    fig.update_layout(height=395, map=dict(  # below: the names on the map stay readable
+        style="carto-positron", layers=[dict(layer, below="watername_ocean") for layer in layers]))
     fit_to(fig, df)
-    legend("Jumlah gempa", [(SQUARE_COLOURS[i], list(d.SQUARE_CLASSES.values())[i]) for i in classes])
+    legend("Jumlah gempa", [(HEXAGON_COLOURS[i], list(d.HEXAGON_CLASSES.values())[i]) for i in classes])
     show(fig)
-    busiest = squares.loc[squares["gempa"].idxmax()]  # in words, for who cannot point at a square
-    st.caption(f"Makin gelap = makin sering. Satu kotak kira-kira 55 × 55 km. Kotak tersibuk: "
-               f"{d.fmt_int(busiest['gempa'])} gempa ({d.city_label(busiest)}).")
+    busiest = hexagons.loc[hexagons["gempa"].idxmax()]  # in words, for who cannot point at a hexagon
+    st.caption(f"Makin gelap = makin sering. Satu segi enam lebarnya sekitar 110 km. Segi enam tersibuk: "
+               f"{d.fmt_int(busiest['gempa'])} gempa ({d.city_label(busiest)}). Garis putus-putus = batas wilayah "
+               "data USGS.")
 
 
 def quake_map(df):
@@ -298,7 +303,7 @@ with map_card:
     if df.empty:
         st.info(NO_MATCH)
     else:
-        # With many quakes the dots would cover each other, so the page starts with the squares. The key: a choice
+        # With many quakes the dots would cover each other, so the page starts with the hexagons. The key: a choice
         # made for many quakes does not stay for a few, and the other way round.
         many = len(df) > 1000
         view = st.segmented_control("Tampilan peta", MAP_VIEWS, default=MAP_VIEWS[0 if many else 1], required=True,

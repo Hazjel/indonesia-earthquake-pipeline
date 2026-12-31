@@ -1,9 +1,11 @@
 from datetime import UTC, date, datetime, timedelta
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from quake import dashboard as d
+from quake.usgs import AREA
 
 NOW = datetime(2026, 12, 17, 3, 0, tzinfo=UTC)
 
@@ -82,23 +84,36 @@ def test_active_filters_in_words():
         "1 Agu 2018 sampai 30 Sep 2018 · magnitudo 5,0 ke atas · Sulawesi · Papua · tercatat oleh USGS")
 
 
-def test_squares_count_the_quakes_and_name_the_strongest():
+def test_hexagons_count_the_quakes_and_name_the_strongest():
     df = pd.concat([quakes().iloc[[0]]] * 5, ignore_index=True).assign(
-        lat=[-8.3, -8.01, -8.5, -8.3, 0.2], lon=[116.4, 116.01, 116.49, 116.6, -179.9],
+        lat=[-8.3, -7.5, -7.9, -8.6, 0.2], lon=[116.4, 116.8, 116.5, 116.1, -179.9],
         magnitude=[4.0, 6.9, float("nan"), 5.0, 5.0])
-    squares = d.squares(df).set_index(["south", "west"])
-    # The first three lie in one square (its corner -8.5, 116.0 belongs to it), the last one west of the date line.
-    assert squares["gempa"].to_dict() == {(-8.5, 116.0): 3, (-8.5, 116.5): 1, (0.0, -180.0): 1}
-    assert squares.loc[(-8.5, 116.0), "magnitude"] == 6.9
-    shapes = d.square_shapes(squares.reset_index())["coordinates"]
-    assert len(shapes) == 3
-    assert shapes[0] == [[[116.0, -8.5], [116.5, -8.5], [116.5, -8.0], [116.0, -8.0], [116.0, -8.5]]]
+    hexagons = d.hexagons(df).round({"x": 3, "y": 3}).set_index(["x", "y"])
+    # The first three lie in one hexagon, the fourth in the one south-west of it, the last one west of the date line.
+    assert hexagons["gempa"].to_dict() == {(116.5, -7.794): 3, (116.0, -8.66): 1, (-180.0, 0.0): 1}
+    assert hexagons.loc[(116.5, -7.794), "magnitude"] == 6.9
+    first, neighbour, _ = (
+        {tuple(corner) for corner in shape[0]} for shape in d.hexagon_shapes(hexagons.reset_index())["coordinates"])
+    assert len(first) == len(neighbour) == 6 and len(first & neighbour) == 2  # they share one side: no gap, no overlap
 
 
-def test_class_of_a_square_follows_its_number_of_quakes():
+def test_every_quake_lies_in_its_hexagon_and_every_hexagon_in_the_frame():
+    one = quakes().iloc[[0]]
+    (west, south), _, (east, north), *_ = d.area_frame()["coordinates"]
+    for lat in np.linspace(AREA["minlatitude"], AREA["maxlatitude"], 14):  # both edges are among them
+        for lon in np.linspace(AREA["minlongitude"], AREA["maxlongitude"], 18):
+            hexagon = d.hexagons(one.assign(lat=lat, lon=lon))
+            # Inside: in none of the three directions of the sides further from the middle than half the width.
+            x, y = lon - hexagon["x"].item(), (lat - hexagon["y"].item()) * 3 ** 0.5
+            assert max(abs(x), abs(x + y) / 2, abs(x - y) / 2) <= d.HEXAGON / 2 + 1e-9
+            for corner_lon, corner_lat in d.hexagon_shapes(hexagon)["coordinates"][0][0]:
+                assert west < corner_lon < east and south < corner_lat < north
+
+
+def test_class_of_a_hexagon_follows_its_number_of_quakes():
     one = quakes().iloc[[0]].assign(lat=-8.3, lon=116.4)
-    classes = [d.squares(pd.concat([one] * n))["kelas"].item() for n in (1, 4, 5, 19, 20, 49, 50, 99, 100, 250)]
-    assert classes == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4] and len(d.SQUARE_CLASSES) == 5
+    classes = [d.hexagons(pd.concat([one] * n))["kelas"].item() for n in (1, 9, 10, 49, 50, 99, 100, 249, 250, 700)]
+    assert classes == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4] and len(d.HEXAGON_CLASSES) == 5
 
 
 @pytest.mark.parametrize(("start", "end", "expected"), [

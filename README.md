@@ -14,7 +14,7 @@ An end-to-end ELT pipeline that collects earthquake data around Indonesia from t
 |---|---|
 | Earthquakes in the warehouse | 24,506 (January 2016 to December 2026) |
 | dbt | 13 models, 3 seeds, 83 data tests (77 blocking, 6 warnings) |
-| pytest | 167 tests (parsers, idempotency, backfill limits, checkpoints, locking, publishing, database rights, dashboard logic and page) |
+| pytest | 168 tests (parsers, idempotency, backfill limits, checkpoints, locking, publishing, database rights, dashboard logic and page) |
 | Schedules | BMKG every 10 min (anything new is published at once), USGS hourly, revisions of all USGS quakes since 2016 weekly |
 
 *Numbers from a build on 30 December 2026.*

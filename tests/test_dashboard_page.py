@@ -69,27 +69,29 @@ def test_page_shows_the_numbers_and_who_made_it(page):
     assert "Jian Hazel Sitorus" in text and "https://github.com/Hazjel/indonesia-earthquake-pipeline" in text
 
 
-def test_map_shows_every_quake_or_the_squares_with_most(page, monkeypatch):
+def test_map_shows_every_quake_or_where_they_happen_most(page, monkeypatch):
     assert page.segmented_control[0].value == "Setiap gempa"  # five quakes: as dots, the shallow ones on top
     dots = [trace["name"] for trace in charts(page)[0]["data"] if trace.get("name")]
     assert dots == ["tidak diketahui", "dalam", "dangkal"]
 
     page.segmented_control[0].set_value("Paling sering").run()
-    squares = charts(page)[0]
-    assert not page.exception and len(squares["layout"]["map"]["layers"]) == 1  # one colour: 1 quake in each of 5
-    assert len(squares["layout"]["map"]["layers"][0]["source"]["coordinates"]) == 5
+    often = charts(page)[0]
+    assert not page.exception
+    hexagons, islands, frame = often["layout"]["map"]["layers"]  # one colour of hexagons: 1 quake in each of 5
+    assert len(hexagons["source"]["coordinates"]) == 5
+    assert islands["source"] == d.load_snapshot(None)["provinces"] and frame["source"] == d.area_frame()
     assert ["1", "Magnitudo 7,5 (USGS, mww)", "28 Sep 2018, 17.02 WIB", "di sekitar Donggala"] in (
-        squares["data"][0]["customdata"])
-    assert not any("choropleth" in trace["type"] for trace in squares["data"])  # Plotly would not fit the map then
-    assert "1–4" in html_text(page) and "5–19" not in html_text(page)  # the legend names what the map shows
+        often["data"][0]["customdata"])
+    assert not any("choropleth" in trace["type"] for trace in often["data"])  # Plotly would not fit the map then
+    assert "1–9" in html_text(page) and "10–49" not in html_text(page)  # the legend names what the map shows
 
     many = {**d.load_snapshot(None), "facts": pd.concat([catalogue()] * 201, ignore_index=True)}
     monkeypatch.setattr(d, "load_snapshot", lambda conn: many)
     st.cache_data.clear()
     page.run()
     assert not page.exception and page.metric[0].value == "1.005"
-    assert page.segmented_control[0].value == "Paling sering" and "100 ke atas" in html_text(page)
-    assert any("Kotak tersibuk: 201 gempa (di sekitar Donggala)." in text.value for text in page.caption)
+    assert page.segmented_control[0].value == "Paling sering" and "100–249" in html_text(page)
+    assert any("Segi enam tersibuk: 201 gempa (di sekitar Donggala)." in text.value for text in page.caption)
 
 
 def test_comparison_shows_only_quakes_with_both_magnitudes(page, monkeypatch):

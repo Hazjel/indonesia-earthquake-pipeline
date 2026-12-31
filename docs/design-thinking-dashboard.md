@@ -232,7 +232,7 @@ Dicek ulang di ketiga ukuran layar. Enam tes di `tests/test_dashboard_page.py` m
 
 | Masalah | Kapan terjadi | Perbaikan |
 |---|---|---|
-| "Di mana paling sering?" tidak benar-benar terjawab: 24 ribu titik saling menutupi | Tanpa filter | Peta dibuka dengan kotak-kotak setengah derajat (sekitar 55 km): makin gelap = makin sering. Tombol "Setiap gempa" menampilkan titiknya; dengan paling banyak 1.000 gempa, titik langsung tampil. Kotak tersibuk juga disebut dengan kata-kata, untuk yang tidak bisa mengarahkan kursor |
+| "Di mana paling sering?" tidak benar-benar terjawab: 24 ribu titik saling menutupi | Tanpa filter | Peta dibuka dengan kotak-kotak setengah derajat (sekitar 55 km): makin gelap = makin sering. Tombol "Setiap gempa" menampilkan titiknya; dengan paling banyak 1.000 gempa, titik langsung tampil. Kotak tersibuk juga disebut dengan kata-kata, untuk yang tidak bisa mengarahkan kursor. (Kotaknya diganti segi enam pada 1 Jan 2027, lihat di bawah) |
 | Gempa dangkal, yang paling terasa, justru paling pucat dan tertutup gempa yang lebih dalam | Peta titik dan animasi | Urutan warna dibalik (gelap = dangkal), dan gempa dangkal digambar paling atas. Kontrasnya terhadap laut naik dari 1,25:1 ke 4,6:1, dihitung termasuk transparansi titiknya. Uji warna sebelumnya memakai warna tanpa transparansi |
 | "Laut, dekat Maluku" tidak memberi tahu seberapa dekat | Selalu | Jarak dan arah dari kota terdekat, misalnya "59 km selatan Masohi". Data kota yang dulu membuat ide 11 ditunda sekarang ada; pencarian "dekat kota saya" sendiri belum dibuat |
 | Angka terbaca seperti angka semua gempa, padahal filter aktif | HP, karena panel filter tertutup | Baris "Filter aktif: …" di bawah judul |
@@ -247,3 +247,16 @@ Dicek ulang di ketiga ukuran layar. Enam tes di `tests/test_dashboard_page.py` m
 Yang belum bisa diperbaiki: pembaca layar membacakan tombol "Filter" sebagai "Expand sidebar", nama bawaan Streamlit yang tidak bisa diganti lewat pengaturan.
 
 Dicek ulang di laptop (1440×900 dan 1280×800), tablet, dan HP, juga dengan papan ketik. Dua tes baru di `tests/test_dashboard_page.py` menjaga kedua tampilan peta dan baris filter aktif.
+
+#### Peta "Paling sering" dikira rusak (1 Jan 2027)
+
+Petanya tampil di Chrome, Edge, Firefox, dan mesin Safari, di laptop maupun ukuran HP. Angkanya juga benar. Tapi bentuknya terlihat seperti gambar yang gagal dimuat:
+
+| Masalah | Kapan terjadi | Perbaikan |
+|---|---|---|
+| Kotak-kotak kecil yang menempel terlihat seperti gambar pecah | Selalu; di HP satu kotak hanya 3 piksel | Segi enam selebar satu derajat (sekitar 110 km) dengan garis tipis di antaranya; di HP sekitar 6 piksel |
+| Kotaknya menutupi pulau. Dengan filter "Jawa", Pulau Jawa sendiri tidak terlihat | Di semua daerah yang sering gempa | Garis pantai dan batas provinsi digambar di atas segi enam |
+| Datanya berhenti di garis lurus di utara dan selatan, seperti peta yang terpotong | Selalu, karena data USGS diambil untuk wilayah Indonesia dan sekitarnya | Bingkai putus-putus di batas wilayah data, dijelaskan di bawah peta |
+| Biru paling muda agak samar di atas laut (1,9:1) | Selalu | Sedikit lebih tua, 2,06:1 |
+
+Peta panas (*heatmap*) juga dicoba. Di laptop bagus, tapi di HP hampir semuanya menjadi merah tua, dan jumlah gempanya tidak bisa dibaca dari warnanya. Garis provinsi disederhanakan (sekitar 2 km), jadi walaupun dikirim untuk dua peta, halamannya tidak lebih berat.

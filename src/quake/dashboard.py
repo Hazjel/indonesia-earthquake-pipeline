@@ -11,15 +11,17 @@ from datetime import UTC, date, datetime, timedelta
 import pandas as pd
 import psycopg
 
+from quake.usgs import AREA
+
 WIB = "Asia/Jakarta"
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
 DEPTH_ORDER = ["dangkal", "menengah", "dalam", "tidak diketahui"]  # USGS sometimes publishes no depth
 BMKG_FEEDS = ("gempaterkini", "gempadirasakan", "autogempa", "inatews")  # inatews: the InaTEWS catalogue
 OUTSIDE_PROVINCES = "Di luar provinsi Indonesia"
 BMKG_SINCE = date(2026, 12, 1)  # the month in which this pipeline began to collect BMKG's data, small quakes included
-SQUARE = 0.5  # side of a square on the map "Paling sering", in degrees: about 55 km
-# Quakes per square: the lowest number of each class and its name. Fixed, so a colour means the same with every filter.
-SQUARE_CLASSES = {1: "1–4", 5: "5–19", 20: "20–49", 50: "50–99", 100: "100 ke atas"}
+HEXAGON = 1.0  # width of a hexagon on the map "Paling sering", in degrees: about 110 km, on a phone about 6 pixels
+# Quakes per hexagon: the lowest number of each class and its name. Fixed, so a colour means the same with every filter.
+HEXAGON_CLASSES = {1: "1–9", 10: "10–49", 50: "50–99", 100: "100–249", 250: "250 ke atas"}
 
 FACTS_SQL = """
 select f.earthquake_id, f.event_time_utc, f.event_date_wib, f.lat, f.lon, f.depth_km, f.depth_class,
@@ -45,9 +47,9 @@ def load_facts(conn: psycopg.Connection) -> pd.DataFrame:
 
 
 def load_provinces(conn: psycopg.Connection) -> dict:
-    """Province shapes as GeoJSON for the choropleth, simplified (~1 km) so the page stays light."""
+    """Province shapes as GeoJSON for two maps, simplified (~2 km, 3 decimals) so the page stays light."""
     rows = conn.execute("""
-        select province_iso, province_name, st_asgeojson(st_simplifypreservetopology(geom, 0.01))::json
+        select province_iso, province_name, st_asgeojson(st_simplifypreservetopology(geom, 0.02), 3)::json
         from published.dim_province
     """).fetchall()
     return {"type": "FeatureCollection", "features": [
@@ -161,22 +163,39 @@ def latest(df: pd.DataFrame, n: int = 5) -> pd.DataFrame:
     return df.sort_values("event_time_utc", ascending=False).head(n)
 
 
-def squares(df: pd.DataFrame) -> pd.DataFrame:
-    """For the map "Paling sering": one row per square with quakes. The row is the strongest quake there (if several:
-    the latest), plus the square's south-west corner, its number of quakes and the class of that number (0 = fewest)."""
-    out = df.assign(south=df["lat"] // SQUARE * SQUARE, west=df["lon"] // SQUARE * SQUARE)
-    out["gempa"] = out.groupby(["south", "west"])["lat"].transform("size")
-    out["kelas"] = sum((out["gempa"] >= lowest).astype(int) for lowest in SQUARE_CLASSES) - 1
+def hexagons(df: pd.DataFrame) -> pd.DataFrame:
+    """For the map "Paling sering": one row per hexagon with quakes. The row is the strongest quake there (if several:
+    the latest), plus the hexagon's middle (x, y), its number of quakes and the class of that number (0 = fewest)."""
+    lon, lat, row = df["lon"], df["lat"], HEXAGON * 3 ** 0.5
+    # The middles form two grids, the second one half a step further; a quake belongs to the nearest middle.
+    x1, y1 = (lon / HEXAGON).round() * HEXAGON, (lat / row).round() * row
+    x2, y2 = (lon // HEXAGON + 0.5) * HEXAGON, (lat // row + 0.5) * row
+    first = (lon - x1) ** 2 + (lat - y1) ** 2 <= (lon - x2) ** 2 + (lat - y2) ** 2
+    out = df.assign(x=x1.where(first, x2), y=y1.where(first, y2))
+    out["gempa"] = out.groupby(["x", "y"])["lat"].transform("size")
+    out["kelas"] = sum((out["gempa"] >= lowest).astype(int) for lowest in HEXAGON_CLASSES) - 1
     ranked = out.sort_values(["magnitude", "event_time_utc"], ascending=False)
-    return ranked.drop_duplicates(["south", "west"]).reset_index(drop=True)
+    return ranked.drop_duplicates(["x", "y"]).reset_index(drop=True)
 
 
-def square_shapes(squares: pd.DataFrame) -> dict:
-    """The squares as one GeoJSON shape."""
+def hexagon_shapes(hexagons: pd.DataFrame) -> dict:
+    """The hexagons as one GeoJSON shape."""
+    half, side = HEXAGON / 2, HEXAGON / 3 ** 0.5
+    corners = [(0, side), (-half, side / 2), (-half, -side / 2), (0, -side), (half, -side / 2), (half, side / 2),
+               (0, side)]
     return {"type": "MultiPolygon", "coordinates": [
-        [[[w, s], [w + SQUARE, s], [w + SQUARE, s + SQUARE], [w, s + SQUARE], [w, s]]]
-        for s, w in zip(squares["south"], squares["west"], strict=True)
+        [[[round(x + dx, 3), round(y + dy, 3)] for dx, dy in corners]]
+        for x, y in zip(hexagons["x"], hexagons["y"], strict=True)
     ]}
+
+
+def area_frame() -> dict:
+    """The edge of the area we ask USGS for, as a GeoJSON line: there the hexagons stop, not the earthquakes."""
+    margin = 2 * HEXAGON / 3 ** 0.5  # the height of a hexagon: none of them reaches further outside the area
+    west, east = AREA["minlongitude"] - margin, AREA["maxlongitude"] + margin
+    south, north = AREA["minlatitude"] - margin, AREA["maxlatitude"] + margin
+    return {"type": "LineString",
+            "coordinates": [[west, south], [east, south], [east, north], [west, north], [west, south]]}
 
 
 def province_counts(df: pd.DataFrame) -> pd.DataFrame:
