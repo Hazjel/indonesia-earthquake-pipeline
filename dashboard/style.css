@@ -27,6 +27,11 @@
 /* The filters need no more than their normal width; dragged wider, the panel would squeeze the maps on a tablet. */
 [data-testid="stApp"]:not(:has([data-testid="stExpandSidebarButton"])) [data-testid="stSidebar"] { max-width: 300px; }
 
+/* Date range: digits of equal width, so that every range fits that panel. In this font a 0 is twice as wide as a 1, and
+   the last digit of 08/08/2020 was cut off. The dates start in line with the text of the field "Wilayah" below. */
+[data-testid="stDateInputField"] { font-variant-numeric: tabular-nums; }
+[data-testid="stDateInputFieldsScroller"] > :first-child { padding-left: 7px; }
+
 /* Side by side only while both parts stay readable; on a tablet or in a small window one below the other. */
 [data-testid="stMain"] [data-testid="stColumn"] { min-width: min(100%, 15.5rem); }
 
